@@ -25,10 +25,15 @@ fn self_updating() -> bool {
 }
 
 /// The newer version, or None if this one is the latest.
-#[tauri::command]
-pub async fn check_update(app: AppHandle) -> Result<Option<Available>, String> {
+pub async fn check(app: &AppHandle) -> Result<Option<Available>, String> {
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     Ok(update.map(|u| Available { version: u.version, notes: u.body, manual: !self_updating() }))
+}
+
+#[tauri::command]
+pub async fn check_update(app: AppHandle, window: tauri::WebviewWindow) -> Result<Option<Available>, String> {
+    crate::require_window(&window, &[crate::WindowRole::Settings])?;
+    check(&app).await
 }
 
 /// Download progress for the Settings button ("update:progress"), at most once per percent.
@@ -41,7 +46,8 @@ struct Progress {
 /// Downloads and runs the new installer, then restarts into the new version. Settings gets
 /// "update:progress" while it downloads and "update:installing" once the installer starts.
 #[tauri::command]
-pub async fn install_update(app: AppHandle) -> Result<(), String> {
+pub async fn install_update(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    crate::require_window(&window, &[crate::WindowRole::Settings])?;
     if !self_updating() {
         return crate::os::open(RELEASES);
     }
@@ -76,7 +82,7 @@ pub fn check_on_start(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio_sleep().await;
-        let found = check_update(app.clone()).await;
+        let found = check(&app).await;
         crate::log!("[update] start check: {:?}", found.as_ref().map(|u| u.as_ref().map(|u| &u.version)));
         if let Ok(Some(u)) = found {
             crate::output::notify(

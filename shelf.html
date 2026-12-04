@@ -4,13 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Sky Shot shelf</title>
-    <script>
-      // Apply the saved theme before first paint. Same key as settings.ts / history.ts.
-      try {
-        var t = localStorage.getItem("shutter-theme");
-        if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
-      } catch (e) {}
-    </script>
+    <script src="/theme-init.js"></script>
     <link rel="stylesheet" href="/src/shelf.css" />
     <script type="module" src="/src/shelf.ts" defer></script>
   </head>

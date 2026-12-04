@@ -494,12 +494,12 @@ button.chip {
   outline: 1px dashed var(--accent);
   outline-offset: 3px;
   background: transparent;
-  font-family: "Segoe UI", sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   font-weight: 600;
   line-height: 1.25;
+  white-space: pre;
   resize: none;
   overflow: hidden;
-  field-sizing: content; /* grow with the text (Chromium / WebView2) */
   user-select: text;
   -webkit-user-select: text;
 }
@@ -520,7 +520,7 @@ button.chip {
   line-height: 1;
   white-space: pre;
   transform-origin: 0 0;
-  font-family: "Segoe UI", sans-serif;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
 #livetext ::selection {

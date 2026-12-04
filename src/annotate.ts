@@ -32,7 +32,8 @@ export function isLight(hex: string) {
 export const FONT_PX = 18;
 const LINE = 1.25;
 const STEP_R = 13;
-export const textFont = (s: number) => `600 ${FONT_PX * s}px "Segoe UI", sans-serif`;
+export const FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
+export const textFont = (s: number) => `600 ${FONT_PX * s}px ${FONT_STACK}`;
 
 // Outline per stroke, reused across redraws: re-outlining 40 strokes took ~14 ms a frame, so
 // any drag got laggy. Keyed by the points array (moving or snapping makes a new one); the live

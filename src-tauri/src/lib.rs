@@ -81,6 +81,63 @@ fn remember(app: &AppHandle, rgba: Vec<u8>, width: u32, height: u32) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowRole {
+    Overlay,
+    Settings,
+    History,
+    Shelf,
+}
+
+fn check_window_role(label: &str, allowed: &[WindowRole]) -> Result<(), String> {
+    let role = match label {
+        "settings" => Some(WindowRole::Settings),
+        "history" => Some(WindowRole::History),
+        "shelf" => Some(WindowRole::Shelf),
+        _ => label
+            .strip_prefix("overlay-")
+            .filter(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+            .map(|_| WindowRole::Overlay),
+    };
+    if matches!(role, Some(r) if allowed.contains(&r)) {
+        Ok(())
+    } else {
+        Err(format!("command not permitted from window '{label}'"))
+    }
+}
+
+pub(crate) fn require_window(window: &WebviewWindow, allowed: &[WindowRole]) -> Result<(), String> {
+    check_window_role(window.label(), allowed)
+}
+
+fn allowed_frame_origin(origin: Option<&str>) -> &'static str {
+    #[cfg(dev)]
+    match origin {
+        Some("http://localhost:1430") => return "http://localhost:1430",
+        Some("http://127.0.0.1:1430") => return "http://127.0.0.1:1430",
+        _ => {}
+    }
+    match origin {
+        Some("http://tauri.localhost") => "http://tauri.localhost",
+        Some("https://tauri.localhost") => "https://tauri.localhost",
+        Some("tauri://localhost") => "tauri://localhost",
+        _ if cfg!(windows) => "http://tauri.localhost",
+        _ => "tauri://localhost",
+    }
+}
+
+/// Expected byte length for an RGBA image, guarding against zero dimensions and `u32`/`usize` overflow.
+pub(crate) fn rgba_byte_len(w: u32, h: u32) -> Result<usize, String> {
+    if w == 0 || h == 0 {
+        return Err("image is empty".into());
+    }
+    usize::try_from(w)
+        .ok()
+        .and_then(|w| usize::try_from(h).ok().and_then(|h| w.checked_mul(h)))
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "image size overflows".into())
+}
+
 /// Raw RGBA image sent from the overlay, with its size in headers.
 fn raw_image(request: &Request<'_>) -> Result<(Vec<u8>, u32, u32), String> {
     let InvokeBody::Raw(bytes) = request.body() else {
@@ -95,7 +152,8 @@ fn raw_image(request: &Request<'_>) -> Result<(Vec<u8>, u32, u32), String> {
             .ok_or_else(|| format!("missing header {name}"))
     };
     let (w, h) = (header("x-width")?, header("x-height")?);
-    if bytes.len() != (w * h * 4) as usize {
+    let expected = rgba_byte_len(w, h)?;
+    if bytes.len() != expected {
         return Err("image size does not match".into());
     }
     Ok((bytes.clone(), w, h))
@@ -104,12 +162,14 @@ fn raw_image(request: &Request<'_>) -> Result<(Vec<u8>, u32, u32), String> {
 // ---------- overlay commands ----------
 
 #[tauri::command]
-fn overlay_pending(app: AppHandle, window: WebviewWindow) -> Option<capture::OpenPayload> {
-    capture::pending(&app, window.label())
+fn overlay_pending(app: AppHandle, window: WebviewWindow) -> Result<Option<capture::OpenPayload>, String> {
+    require_window(&window, &[WindowRole::Overlay])?;
+    Ok(capture::pending(&app, window.label()))
 }
 
 #[tauri::command]
 async fn overlay_frame(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Overlay])?;
     let frame = capture::take_frame(&app, window.label()).ok_or("no frame")?;
     // Async command, so waiting here doesn't block the main thread `with_webview` runs on.
     let (tx, rx) = std::sync::mpsc::channel();
@@ -122,22 +182,28 @@ async fn overlay_frame(app: AppHandle, window: WebviewWindow) -> Result<(), Stri
 }
 
 #[tauri::command]
-fn overlay_shown(app: AppHandle, window: WebviewWindow) -> u128 {
-    capture::shown(&app, &window)
+fn overlay_shown(app: AppHandle, window: WebviewWindow) -> Result<u128, String> {
+    require_window(&window, &[WindowRole::Overlay])?;
+    Ok(capture::shown(&app, &window))
 }
 
 #[tauri::command]
-fn overlay_hide(app: AppHandle) {
+fn overlay_hide(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Overlay])?;
     capture::hide(&app);
+    Ok(())
 }
 
 #[tauri::command]
-fn overlay_close(app: AppHandle) {
+fn overlay_close(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Overlay])?;
     capture::close(&app);
+    Ok(())
 }
 
 #[tauri::command]
-async fn ocr_image(request: Request<'_>) -> Result<ocr::Ocr, String> {
+async fn ocr_image(window: WebviewWindow, request: Request<'_>) -> Result<ocr::Ocr, String> {
+    require_window(&window, &[WindowRole::Overlay])?;
     let (rgba, w, h) = raw_image(&request)?;
     tauri::async_runtime::spawn_blocking(move || ocr::recognize(&rgba, w, h))
         .await
@@ -146,7 +212,8 @@ async fn ocr_image(request: Request<'_>) -> Result<ocr::Ocr, String> {
 
 /// Re-read the selection with the user's AI provider. Only this one image is sent.
 #[tauri::command]
-async fn ai_reread(app: AppHandle, request: Request<'_>) -> Result<String, String> {
+async fn ai_reread(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> Result<String, String> {
+    require_window(&window, &[WindowRole::Overlay])?;
     let (rgba, w, h) = raw_image(&request)?;
     let provider = app.state::<AppState>().settings.lock().unwrap().ai_provider.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -159,14 +226,16 @@ async fn ai_reread(app: AppHandle, request: Request<'_>) -> Result<String, Strin
 }
 
 #[tauri::command]
-fn copy_text(text: String) -> Result<(), String> {
+fn copy_text(window: WebviewWindow, text: String) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Overlay, WindowRole::Settings, WindowRole::History])?;
     output::copy_text(&text)
 }
 
 /// Smart action: open a link found by OCR in the default browser. The text came from a
 /// screenshot and could be anything, so only http(s) links, passed as an argument (no shell).
 #[tauri::command]
-fn open_url(app: AppHandle, url: String) -> Result<(), String> {
+fn open_url(app: AppHandle, window: WebviewWindow, url: String) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Overlay])?;
     if !is_web_link(&url) {
         return Err("Not a web link".into());
     }
@@ -192,7 +261,8 @@ fn only_web_links_open() {
 
 /// Instant text grab: close overlay right away, then OCR and copy.
 #[tauri::command]
-async fn grab_text(app: AppHandle, request: Request<'_>) -> Result<(), String> {
+async fn grab_text(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Overlay])?;
     let (rgba, w, h) = raw_image(&request)?;
     capture::close(&app);
     tauri::async_runtime::spawn_blocking(move || {
@@ -214,7 +284,8 @@ async fn grab_text(app: AppHandle, request: Request<'_>) -> Result<(), String> {
 /// Copy / Save / Both / Save as. Closes the overlay first so it feels instant
 /// (and so the Save-as dialog isn't hidden behind it).
 #[tauri::command]
-async fn finish(app: AppHandle, request: Request<'_>) -> Result<Option<String>, String> {
+async fn finish(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> Result<Option<String>, String> {
+    require_window(&window, &[WindowRole::Overlay])?;
     let (rgba, w, h) = raw_image(&request)?;
     let action = request
         .headers()
@@ -244,6 +315,7 @@ async fn finish(app: AppHandle, request: Request<'_>) -> Result<Option<String>, 
 /// The overlay closes so the wheel reaches the real window under it.
 #[tauri::command]
 fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32, h: u32) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Overlay])?;
     #[cfg(target_os = "linux")]
     if screens::wayland() {
         return Err("Scrolling capture isn't supported on Wayland yet (switch to an X11 session for scrolling capture).".into());
@@ -313,40 +385,51 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
 // ---------- pinning + shelf commands ----------
 
 #[tauri::command]
-fn get_pinning(app: AppHandle) -> bool {
-    shelf::pinning(&app)
+fn get_pinning(app: AppHandle, window: WebviewWindow) -> Result<bool, String> {
+    require_window(&window, &[WindowRole::Overlay, WindowRole::Settings])?;
+    Ok(shelf::pinning(&app))
 }
 
 #[tauri::command]
-fn set_pinning(app: AppHandle, enabled: bool) {
+fn set_pinning(app: AppHandle, window: WebviewWindow, enabled: bool) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Overlay, WindowRole::Settings])?;
     shelf::set_pinning(&app, enabled);
+    Ok(())
 }
 
 #[tauri::command]
-fn shelf_list(app: AppHandle) -> Vec<shelf::Item> {
-    shelf::list(&app)
+fn shelf_list(app: AppHandle, window: WebviewWindow) -> Result<Vec<shelf::Item>, String> {
+    require_window(&window, &[WindowRole::Shelf])?;
+    Ok(shelf::list(&app))
 }
 
 /// `dropped`: the shot was dragged into another app (its file is deleted a little later).
 #[tauri::command]
-fn shelf_remove(app: AppHandle, id: String, dropped: bool) {
+fn shelf_remove(app: AppHandle, window: WebviewWindow, id: String, dropped: bool) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Shelf])?;
     shelf::remove(&app, &id, dropped);
+    Ok(())
 }
 
 #[tauri::command]
-fn shelf_clear(app: AppHandle) {
+fn shelf_clear(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Shelf])?;
     shelf::clear(&app);
+    Ok(())
 }
 
 /// The shelf page reports its content height (logical px) so the window can fit it.
 #[tauri::command]
-fn shelf_fit(app: AppHandle, height: f64) {
+fn shelf_fit(app: AppHandle, window: WebviewWindow, height: f64) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Shelf])?;
     shelf::fit(&app, height);
+    Ok(())
 }
 
 /// Absolute path of a shelf PNG, for the OS drag.
 #[tauri::command]
-fn shelf_path(app: AppHandle, name: String) -> Result<String, String> {
+fn shelf_path(app: AppHandle, window: WebviewWindow, name: String) -> Result<String, String> {
+    require_window(&window, &[WindowRole::Shelf])?;
     shelf::file_for(&app, &name).map(|p| p.display().to_string())
 }
 
@@ -360,28 +443,33 @@ struct HistoryView {
 }
 
 #[tauri::command]
-fn history_list(app: AppHandle) -> HistoryView {
-    HistoryView { dir: history::dir(&app).display().to_string(), entries: history::list(&app) }
+fn history_list(app: AppHandle, window: WebviewWindow) -> Result<HistoryView, String> {
+    require_window(&window, &[WindowRole::History])?;
+    Ok(HistoryView { dir: history::dir(&app).display().to_string(), entries: history::list(&app) })
 }
 
 #[tauri::command]
-fn history_star(app: AppHandle, id: String, starred: bool) -> Result<(), String> {
+fn history_star(app: AppHandle, window: WebviewWindow, id: String, starred: bool) -> Result<(), String> {
+    require_window(&window, &[WindowRole::History])?;
     history::set_star(&app, &id, starred)
 }
 
 #[tauri::command]
-fn history_delete(app: AppHandle, id: String) -> Result<(), String> {
+fn history_delete(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
+    require_window(&window, &[WindowRole::History])?;
     history::delete(&app, &id)
 }
 
 #[tauri::command]
-async fn history_copy(app: AppHandle, id: String) -> Result<(), String> {
+async fn history_copy(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
+    require_window(&window, &[WindowRole::History])?;
     let img = image::open(history::image_path(&app, &id)?).map_err(|e| e.to_string())?.to_rgba8();
     output::copy_image(img.as_raw(), img.width(), img.height())
 }
 
 #[tauri::command]
-fn history_reveal(app: AppHandle, id: String) -> Result<(), String> {
+fn history_reveal(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
+    require_window(&window, &[WindowRole::History])?;
     let path = history::image_path(&app, &id)?;
     os::reveal(&path)
 }
@@ -389,8 +477,10 @@ fn history_reveal(app: AppHandle, id: String) -> Result<(), String> {
 /// Async on purpose: building a window inside a sync command deadlocks WebView2 on Windows,
 /// which left the History window unable to close.
 #[tauri::command]
-async fn open_history_window(app: AppHandle) {
+async fn open_history_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Settings])?;
     open_history(&app);
+    Ok(())
 }
 
 // ---------- settings commands ----------
@@ -453,25 +543,30 @@ fn settings_view(app: &AppHandle) -> SettingsView {
 }
 
 #[tauri::command]
-fn get_settings(app: AppHandle) -> SettingsView {
-    settings_view(&app)
+fn get_settings(app: AppHandle, window: WebviewWindow) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
+    Ok(settings_view(&app))
 }
 
 #[tauri::command]
-fn pause_hotkeys(app: AppHandle, paused: bool) {
+fn pause_hotkeys(app: AppHandle, window: WebviewWindow, paused: bool) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Settings])?;
     app.state::<AppState>().hotkeys_paused.store(paused, Ordering::SeqCst);
     hotkeys::register_all(&app);
+    Ok(())
 }
 
 #[tauri::command]
-fn set_hotkey(app: AppHandle, action: String, accel: String) -> Result<SettingsView, String> {
+fn set_hotkey(app: AppHandle, window: WebviewWindow, action: String, accel: String) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
     hotkeys::set(&app, &action, &accel)?;
     Ok(settings_view(&app))
 }
 
 /// Settings → "Double-tap to capture". On a Mac, macOS shows its Input Monitoring prompt.
 #[tauri::command]
-fn set_tap_key(app: AppHandle, key: String) -> Result<SettingsView, String> {
+fn set_tap_key(app: AppHandle, window: WebviewWindow, key: String) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
     let state = app.state::<AppState>();
     let mut s = state.settings.lock().unwrap().clone();
     s.tap_key = key;
@@ -484,7 +579,8 @@ fn set_tap_key(app: AppHandle, key: String) -> Result<SettingsView, String> {
 /// Settings → "Use PrtSc alone": capture on PrtSc, text on Ctrl+PrtSc. If Windows' Snipping
 /// Tool also owns PrtSc, open its setting so the user can turn that off (we don't flip it).
 #[tauri::command]
-fn use_prtsc_alone(app: AppHandle) -> Result<SettingsView, String> {
+fn use_prtsc_alone(app: AppHandle, window: WebviewWindow) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
     let state = app.state::<AppState>();
     let mut s = state.settings.lock().unwrap().clone();
     let (capture, text) = settings::default_hotkeys(false, true);
@@ -501,12 +597,14 @@ fn use_prtsc_alone(app: AppHandle) -> Result<SettingsView, String> {
 
 /// Settings → "Open Windows setting": where Snipping Tool's PrtSc is turned off.
 #[tauri::command]
-fn open_prtsc_setting() -> Result<(), String> {
+fn open_prtsc_setting(window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Settings])?;
     os::open("ms-settings:easeofaccess-keyboard")
 }
 
 #[tauri::command]
-fn reset_hotkeys(app: AppHandle) -> Result<SettingsView, String> {
+fn reset_hotkeys(app: AppHandle, window: WebviewWindow) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
     let state = app.state::<AppState>();
     let mut s = state.settings.lock().unwrap().clone();
     let d = settings::Settings::default();
@@ -527,7 +625,8 @@ fn reset_hotkeys(app: AppHandle) -> Result<SettingsView, String> {
 }
 
 #[tauri::command]
-async fn pick_save_dir(app: AppHandle) -> Result<SettingsView, String> {
+async fn pick_save_dir(app: AppHandle, window: WebviewWindow) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
     use tauri_plugin_dialog::DialogExt;
     let picked = app.dialog().file().blocking_pick_folder();
     if let Some(dir) = picked.and_then(|p| p.into_path().ok()) {
@@ -541,7 +640,8 @@ async fn pick_save_dir(app: AppHandle) -> Result<SettingsView, String> {
 }
 
 #[tauri::command]
-fn reset_save_dir(app: AppHandle) -> Result<SettingsView, String> {
+fn reset_save_dir(app: AppHandle, window: WebviewWindow) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
     let state = app.state::<AppState>();
     let mut s = state.settings.lock().unwrap().clone();
     s.save_dir.clear();
@@ -552,13 +652,15 @@ fn reset_save_dir(app: AppHandle) -> Result<SettingsView, String> {
 
 /// Settings → Settings page → Show logs: the folder with shutter.log, for bug reports.
 #[tauri::command]
-fn open_logs() -> Result<(), String> {
+fn open_logs(window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Settings])?;
     let dir = applog::dir().ok_or("No log folder")?;
     os::open(&dir.to_string_lossy())
 }
 
 #[tauri::command]
-fn open_save_dir(app: AppHandle) -> Result<(), String> {
+fn open_save_dir(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Settings])?;
     let s = app.state::<AppState>().settings.lock().unwrap().clone();
     let dir = settings::save_dir(&app, &s);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -567,7 +669,8 @@ fn open_save_dir(app: AppHandle) -> Result<(), String> {
 
 /// Also applies to shots already in history (shortening deletes older ones, except starred).
 #[tauri::command]
-fn set_history_days(app: AppHandle, days: u32) -> Result<SettingsView, String> {
+fn set_history_days(app: AppHandle, window: WebviewWindow, days: u32) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
     if days > 3650 {
         return Err("Pick up to 10 years".into());
     }
@@ -583,7 +686,8 @@ fn set_history_days(app: AppHandle, days: u32) -> Result<SettingsView, String> {
 
 /// Pick the provider and save (or, with an empty key, keep / remove) its key.
 #[tauri::command]
-fn set_ai(app: AppHandle, provider: String, key: Option<String>) -> Result<SettingsView, String> {
+fn set_ai(app: AppHandle, window: WebviewWindow, provider: String, key: Option<String>) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
     if !ai::PROVIDERS.contains(&provider.as_str()) {
         return Err("Unknown AI provider".into());
     }
@@ -601,7 +705,8 @@ fn set_ai(app: AppHandle, provider: String, key: Option<String>) -> Result<Setti
 }
 
 #[tauri::command]
-fn set_autostart(app: AppHandle, enabled: bool) -> Result<SettingsView, String> {
+fn set_autostart(app: AppHandle, window: WebviewWindow, enabled: bool) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
     let al = app.autolaunch();
     if enabled {
         al.enable().map_err(|e| e.to_string())?;
@@ -856,14 +961,22 @@ pub fn run() {
         // Overlay frame where WebView2 shared memory doesn't exist (macOS, Linux): the page
         // fetches frame://… and gets the raw RGBA, no JSON. Keyed by the asking webview, so a
         // window can only ever take its own frame.
-        .register_uri_scheme_protocol("frame", |ctx, _request| {
+        .register_uri_scheme_protocol("frame", |ctx, request| {
             let label = ctx.webview_label().to_string();
+            let origin = request.headers().get("origin").and_then(|v| v.to_str().ok());
+            let allow_origin = allowed_frame_origin(origin);
             match capture::take_frame(ctx.app_handle(), &label) {
                 Some(f) => tauri::http::Response::builder()
                     .header("Content-Type", "application/octet-stream")
+                    .header("Access-Control-Allow-Origin", allow_origin)
+                    .header("Vary", "Origin")
                     .header("Cache-Control", "no-store")
                     .body(f.rgba),
-                None => tauri::http::Response::builder().status(404).body(Vec::new()),
+                None => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Access-Control-Allow-Origin", allow_origin)
+                    .header("Vary", "Origin")
+                    .body(Vec::new()),
             }
             .unwrap()
         })
@@ -999,5 +1112,45 @@ mod autostart_tests {
         assert!(!is_stray_autostart_exe(Path::new("/tmp/.mount_SkyShoXYZ/usr/bin/skyshot"), true));
         assert!(is_stray_autostart_exe(Path::new("/work/SkyShot/src-tauri/target/debug/skyshot"), false) || !cfg!(target_os = "linux"));
         assert!(!is_stray_autostart_exe(Path::new("/usr/bin/skyshot"), false));
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn rgba_byte_len_guards_zero_and_u32_wrap() {
+        assert_eq!(rgba_byte_len(100, 50), Ok(20_000));
+        assert!(rgba_byte_len(0, 50).is_err());
+        assert!(rgba_byte_len(50, 0).is_err());
+        let big = rgba_byte_len(65_536, 16_384);
+        assert!(big.is_err() || big == Ok(4_294_967_296));
+        assert!(rgba_byte_len(u32::MAX, u32::MAX).is_err());
+    }
+
+    #[test]
+    fn window_role_acls_isolate_shelf_and_roles() {
+        assert!(check_window_role("overlay-0", &[WindowRole::Overlay]).is_ok());
+        assert!(check_window_role("overlay-12", &[WindowRole::Overlay]).is_ok());
+        assert!(check_window_role("overlay-", &[WindowRole::Overlay]).is_err());
+        assert!(check_window_role("overlay-abc", &[WindowRole::Overlay]).is_err());
+        assert!(check_window_role("shelf", &[WindowRole::Overlay]).is_err());
+        assert!(check_window_role("shelf", &[WindowRole::Settings]).is_err());
+        assert!(check_window_role("shelf", &[WindowRole::History]).is_err());
+        assert!(check_window_role("shelf", &[WindowRole::Shelf]).is_ok());
+        assert!(check_window_role("settings", &[WindowRole::Settings]).is_ok());
+        assert!(check_window_role("history", &[WindowRole::History]).is_ok());
+        assert!(check_window_role("unknown", &[WindowRole::Overlay, WindowRole::Settings]).is_err());
+    }
+
+    #[test]
+    fn frame_origin_allowlist_never_echoes_untrusted() {
+        assert_eq!(allowed_frame_origin(Some("tauri://localhost")), "tauri://localhost");
+        assert_eq!(allowed_frame_origin(Some("http://tauri.localhost")), "http://tauri.localhost");
+        assert_eq!(
+            allowed_frame_origin(Some("https://evil.example")),
+            if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }
+        );
     }
 }

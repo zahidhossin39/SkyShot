@@ -10,6 +10,7 @@ import { COLORS, drawNote, FONT_PX, isTiny, moved, noteAt, noteBox, type Note, t
 import { findActions, findSensitive, type Action, type Word } from "./detect";
 import { recognize, resized, snapAngle, type Shape } from "./ink";
 import { contrast, format, FORMATS, grade, type Format, type RGB } from "./color";
+import { blurRgba, supportsCssBlur } from "./blur";
 
 type Mode = "capture" | "text";
 type RedactTool = "blur" | "pixelate" | "box";
@@ -197,26 +198,44 @@ function applyRect(tool: RedactTool, { x, y, w, h }: Rect) {
   }
 
   // Blur: copy the area plus a margin, blur it, draw it back clipped to the rect.
-  const radius = Math.max(8, Math.min(48, Math.round(Math.min(w, h) / 3)));
+  const cx = Math.max(0, Math.floor(x));
+  const cy = Math.max(0, Math.floor(y));
+  const cw = Math.min(view.width, Math.ceil(x + w)) - cx;
+  const ch = Math.min(view.height, Math.ceil(y + h)) - cy;
+  if (cw <= 0 || ch <= 0) return;
+
+  const radius = Math.max(8, Math.min(48, Math.round(Math.min(cw, ch) / 3)));
   const m = radius * 2;
-  tmp.width = w + 2 * m;
-  tmp.height = h + 2 * m;
-  tctx.drawImage(view, x - m, y - m, tmp.width, tmp.height, 0, 0, tmp.width, tmp.height);
-  // Near screen edges the margin is empty (transparent), which would let the original
-  // pixels show through the blur. Underpaint with the area's average colour first.
-  const avg = document.createElement("canvas");
-  avg.width = avg.height = 1;
-  const actx = avg.getContext("2d")!;
-  actx.imageSmoothingQuality = "high";
-  actx.drawImage(view, x, y, w, h, 0, 0, 1, 1);
-  vctx.save();
-  vctx.beginPath();
-  vctx.rect(x, y, w, h);
-  vctx.clip();
-  vctx.drawImage(avg, x, y, w, h);
-  vctx.filter = `blur(${radius}px)`;
-  vctx.drawImage(tmp, x - m, y - m);
-  vctx.restore();
+  if (supportsCssBlur(vctx)) {
+    tmp.width = cw + 2 * m;
+    tmp.height = ch + 2 * m;
+    tctx.drawImage(view, cx - m, cy - m, tmp.width, tmp.height, 0, 0, tmp.width, tmp.height);
+    // Near screen edges the margin is empty (transparent), which would let the original
+    // pixels show through the blur. Underpaint with the area's average colour first.
+    const avg = document.createElement("canvas");
+    avg.width = avg.height = 1;
+    const actx = avg.getContext("2d")!;
+    actx.imageSmoothingQuality = "high";
+    actx.drawImage(view, cx, cy, cw, ch, 0, 0, 1, 1);
+    vctx.save();
+    vctx.beginPath();
+    vctx.rect(cx, cy, cw, ch);
+    vctx.clip();
+    vctx.drawImage(avg, cx, cy, cw, ch);
+    vctx.filter = `blur(${radius}px)`;
+    vctx.drawImage(tmp, cx - m, cy - m);
+    vctx.restore();
+    return;
+  }
+
+  // Fallback for WebViews without working `ctx.filter` (e.g. older WKWebView / WebKitGTK).
+  const rx = Math.max(0, cx - m);
+  const ry = Math.max(0, cy - m);
+  const rw = Math.min(view.width, cx + cw + m) - rx;
+  const rh = Math.min(view.height, cy + ch + m) - ry;
+  const img = vctx.getImageData(rx, ry, rw, rh);
+  blurRgba(img.data, rw, rh, radius);
+  vctx.putImageData(img, rx, ry, cx - rx, cy - ry, cw, ch);
 }
 
 /** Redactions changed: rebuild the base (original + redactions), then the notes on top. */
@@ -936,6 +955,19 @@ function newNote(kind: Exclude<NoteKind, "text" | "pen">, p: Point): Note {
   return { kind, color, r: { x: p.x, y: p.y, w: 0, h: 0 } };
 }
 
+function sizeNoteInput() {
+  noteInput.style.width = "0px";
+  noteInput.style.height = "0px";
+  const minW = Math.ceil(FONT_PX * 1.4);
+  const minH = Math.ceil(FONT_PX * 1.25);
+  const maxW = Math.max(minW, window.innerWidth - parseFloat(noteInput.style.left || "0") - 8);
+  const w = Math.min(maxW, Math.max(minW, noteInput.scrollWidth + 6));
+  noteInput.style.width = `${w}px`;
+  noteInput.style.height = `${Math.max(minH, noteInput.scrollHeight)}px`;
+}
+
+noteInput.addEventListener("input", sizeNoteInput);
+
 /** Text notes are typed into a real textarea at the click, then drawn into the image. */
 function openNoteInput(at: Point, idx = -1) {
   const s = scale();
@@ -945,6 +977,7 @@ function openNoteInput(at: Point, idx = -1) {
   noteInput.value = old?.kind === "text" ? old.text : "";
   Object.assign(noteInput.style, { left: `${at.x / s}px`, top: `${at.y / s}px`, color, fontSize: `${FONT_PX}px` });
   noteInput.hidden = false;
+  sizeNoteInput();
   noteInput.focus();
   drawNotes(); // hides the note being edited, so it isn't shown twice
   updateChrome();
