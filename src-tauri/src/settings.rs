@@ -22,6 +22,8 @@ pub struct Settings {
     /// Double-tap this key to capture (tap_key.rs): "RightCtrl", "RightAlt", "RightShift",
     /// "RightCmd" (Mac), or "" = off. Off by default: on a Mac it needs Input Monitoring.
     pub tap_key: String,
+    /// True when the user cancelled the Wayland GlobalShortcuts portal prompt.
+    pub wayland_shortcuts_declined: bool,
 }
 
 /// Default hotkeys, as short as each system allows:
@@ -76,6 +78,7 @@ impl Default for Settings {
             pinning: false,
             shelf_side: crate::shelf::Side::Left,
             tap_key: String::new(),
+            wayland_shortcuts_declined: false,
         }
     }
 }

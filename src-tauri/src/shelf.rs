@@ -4,6 +4,12 @@
 //!
 //! Pixels live on disk (`<cache>/pins/<id>.png` plus a small `<id>.thumb.png`), so memory stays
 //! flat however many shots pile up. Nothing here is Windows-specific.
+//!
+//! Wayland note: Wayland compositors intentionally withhold global window coordinates and ignore
+//! client `set_position()` / `current_monitor()` calls for security, and always-on-top behavior
+//! varies by compositor. On Wayland `monitor_rect()` / `dock()` degrade gracefully to no-ops and
+//! the user/compositor controls where the shelf window sits (dragging thumbnails out via
+//! `tauri-plugin-drag` still works on compositors supporting `xdg_toplevel` DND).
 
 use crate::{settings, state::AppState};
 use serde::{Deserialize, Serialize};
@@ -81,10 +87,10 @@ pub fn thumb_size(w: u32, h: u32) -> (u32, u32) {
     (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1))
 }
 
-fn write_files(app: &AppHandle, id: &str, rgba: Vec<u8>, w: u32, h: u32) -> Result<(), String> {
+fn write_files(app: &AppHandle, id: &str, rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
     let dir = dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let img = image::RgbaImage::from_raw(w, h, rgba).ok_or("bad image size")?;
+    let img = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w, h, rgba).ok_or("bad image size")?;
     img.save(dir.join(format!("{id}.png"))).map_err(|e| e.to_string())?;
     let (tw, th) = thumb_size(w, h);
     image::imageops::resize(&img, tw, th, image::imageops::FilterType::Triangle)
@@ -92,10 +98,10 @@ fn write_files(app: &AppHandle, id: &str, rgba: Vec<u8>, w: u32, h: u32) -> Resu
         .map_err(|e| e.to_string())
 }
 
-/// Add a finished shot to the shelf (call from a background thread: it encodes PNGs).
+/// Add a finished shot to the shelf (call from a background thread: it writes PNGs).
 pub fn add(app: &AppHandle, rgba: Vec<u8>, w: u32, h: u32) {
     let id = next_id();
-    if let Err(e) = write_files(app, &id, rgba, w, h) {
+    if let Err(e) = write_files(app, &id, &rgba, w, h) {
         crate::log!("[shelf] could not store shot: {e}");
         return;
     }

@@ -1,11 +1,20 @@
 {
+  "productName": "skyshot",
   "mainBinaryName": "skyshot",
   "bundle": {
     "targets": ["appimage", "deb", "rpm"],
     "resources": { "ocr-models/": "ocr-models/" },
     "linux": {
-      "deb": { "conflicts": ["shutter-app","sky-shot"], "replaces": ["shutter-app","sky-shot"] },
-      "rpm": { "conflicts": ["shutter-app","sky-shot"], "obsoletes": ["shutter-app","sky-shot"] }
+      "deb": {
+        "conflicts": ["shutter-app", "sky-shot"],
+        "replaces": ["shutter-app", "sky-shot"],
+        "desktopTemplate": "linux/skyshot.desktop"
+      },
+      "rpm": {
+        "conflicts": ["shutter-app", "sky-shot"],
+        "obsoletes": ["shutter-app", "sky-shot"],
+        "desktopTemplate": "linux/skyshot.desktop"
+      }
     }
   }
 }

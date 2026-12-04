@@ -93,6 +93,7 @@ fn monitors(app: &AppHandle) -> Result<Vec<Screen>, String> {
     if list.is_empty() {
         return Err("no monitors found".into());
     }
+    let is_wayland = wayland();
     Ok(list
         .iter()
         .map(|m| Screen {
@@ -100,7 +101,9 @@ fn monitors(app: &AppHandle) -> Result<Vec<Screen>, String> {
             y: m.position().y,
             w: m.size().width,
             h: m.size().height,
-            scale: 1.0,
+            // Wayland `crop_desktop` needs GDK's per-monitor scale_factor to convert tao's
+            // scaled coords back to compositor logical coordinates; X11 grabs physical root px.
+            scale: if is_wayland { m.scale_factor().max(1.0) } else { 1.0 },
         })
         .collect())
 }
@@ -139,17 +142,41 @@ pub fn windows() -> Vec<(i32, i32, i32, i32)> {
 }
 
 /// The portal gives one image of the whole desktop; cut out one monitor. Its pixel size
-/// can differ from the layout (fractional scaling), so map through the layout's bounds.
+/// can differ from GDK layout coords (fractional scaling or mixed-DPI across monitors), so
+/// normalize back through each monitor's scale and compute separate X and Y scale factors
+/// across the desktop's full bounding box (handling vertical stacks and monitor gaps).
 #[cfg(target_os = "linux")]
 fn crop_desktop(desktop: &RgbaImage, all: &[Screen], s: &Screen) -> RgbaImage {
-    let left = all.iter().map(|m| m.x).min().unwrap_or(0);
-    let top = all.iter().map(|m| m.y).min().unwrap_or(0);
-    let right = all.iter().map(|m| m.x + m.w as i32).max().unwrap_or(1);
-    let k = desktop.width() as f64 / (right - left).max(1) as f64;
-    let px = |v: f64| (v * k).round().max(0.0) as u32;
-    let (x, y) = (px((s.x - left) as f64), px((s.y - top) as f64));
-    let w = px(s.w as f64).min(desktop.width().saturating_sub(x)).max(1);
-    let h = px(s.h as f64).min(desktop.height().saturating_sub(y)).max(1);
+    let logical = |m: &Screen| {
+        let k = if m.scale > 0.0 { m.scale } else { 1.0 };
+        (m.x as f64 / k, m.y as f64 / k, m.w as f64 / k, m.h as f64 / k)
+    };
+    let left = all.iter().map(|m| logical(m).0).fold(f64::INFINITY, f64::min);
+    let top = all.iter().map(|m| logical(m).1).fold(f64::INFINITY, f64::min);
+    let right = all
+        .iter()
+        .map(|m| {
+            let (x, _, w, _) = logical(m);
+            x + w
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    let bottom = all
+        .iter()
+        .map(|m| {
+            let (_, y, _, h) = logical(m);
+            y + h
+        })
+        .fold(f64::NEG_INFINITY, f64::max);
+    let span_w = (right - left).max(1.0);
+    let span_h = (bottom - top).max(1.0);
+    let kx = desktop.width() as f64 / span_w;
+    let ky = desktop.height() as f64 / span_h;
+    let (sx, sy, sw, sh) = logical(s);
+    let px = |v: f64| v.round().max(0.0) as u32;
+    let x = px((sx - left) * kx).min(desktop.width().saturating_sub(1));
+    let y = px((sy - top) * ky).min(desktop.height().saturating_sub(1));
+    let w = px(sw * kx).min(desktop.width().saturating_sub(x)).max(1);
+    let h = px(sh * ky).min(desktop.height().saturating_sub(y)).max(1);
     image::imageops::crop_imm(desktop, x, y, w, h).to_image()
 }
 
@@ -179,7 +206,12 @@ impl X11 {
             .reply()
             .map_err(|e| err(&e))?;
         let mut px = reply.data;
-        if px.len() != (s.w * s.h * 4) as usize {
+        let expected = usize::try_from(s.w)
+            .ok()
+            .and_then(|w| usize::try_from(s.h).ok().and_then(|h| w.checked_mul(h)))
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| "image dimensions too large".to_string())?;
+        if px.len() != expected {
             return Err(format!("X11 capture: unsupported pixel format (depth {})", reply.depth));
         }
         for p in px.as_chunks_mut::<4>().0 {
@@ -202,9 +234,38 @@ fn portal_screenshot() -> Result<RgbaImage, String> {
     let token = format!("shutter{}", std::process::id() ^ chrono::Local::now().timestamp_subsec_nanos());
     let sender = conn.unique_name().ok_or("Screenshot portal: no bus name")?.trim_start_matches(':').replace('.', "_");
     let path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
-    let request = zbus::blocking::Proxy::new(&conn, "org.freedesktop.portal.Desktop", path, "org.freedesktop.portal.Request")
-        .map_err(err)?;
-    let mut replies = request.receive_signal("Response").map_err(err)?;
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+    let conn2 = conn.clone();
+    let path2 = path.clone();
+    std::thread::spawn(move || {
+        let setup = (|| -> Result<zbus::blocking::proxy::SignalIterator<'static>, String> {
+            let req = zbus::blocking::Proxy::new(
+                &conn2,
+                "org.freedesktop.portal.Desktop",
+                path2,
+                "org.freedesktop.portal.Request",
+            )
+            .map_err(err)?;
+            req.receive_signal("Response").map_err(err)
+        })();
+        match setup {
+            Ok(mut replies) => {
+                let _ = ready_tx.send(Ok(()));
+                let msg = replies.next().ok_or_else(|| "Screenshot portal: no answer".to_string());
+                let _ = reply_tx.send(msg);
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(e));
+            }
+        }
+    });
+    let timeout = std::time::Duration::from_secs(60);
+    match ready_rx.recv_timeout(timeout) {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err("Screenshot portal: timed out subscribing for response".into()),
+    }
     let portal = zbus::blocking::Proxy::new(
         &conn,
         "org.freedesktop.portal.Desktop",
@@ -217,7 +278,24 @@ fn portal_screenshot() -> Result<RgbaImage, String> {
     options.insert("interactive", Value::from(false));
     let _: zbus::zvariant::OwnedObjectPath = portal.call("Screenshot", &("", options)).map_err(err)?;
 
-    let reply = replies.next().ok_or("Screenshot portal: no answer")?;
+    let reply = match reply_rx.recv_timeout(timeout) {
+        Ok(Ok(msg)) => msg,
+        Ok(Err(e)) => return Err(e),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            if let Ok(req) = zbus::blocking::Proxy::new(
+                &conn,
+                "org.freedesktop.portal.Desktop",
+                path,
+                "org.freedesktop.portal.Request",
+            ) {
+                let _: Result<(), _> = req.call_method("Close", &()).map(drop);
+            }
+            return Err("Screenshot portal: timed out waiting for desktop response".into());
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            return Err("Screenshot portal: no answer".into());
+        }
+    };
     let (code, results): (u32, HashMap<String, OwnedValue>) = reply.body().deserialize().map_err(err)?;
     if code != 0 {
         return Err("Screenshot permission was denied or cancelled.".into());
@@ -271,5 +349,40 @@ mod tests {
         let b = Screen { x: 1000, y: 0, w: 1000, h: 500, scale: 1.0 };
         let img = crop_desktop(&desk, &[a, b], &b);
         assert_eq!(img.dimensions(), (500, 250));
+    }
+
+    #[test]
+    fn desktop_crop_handles_mixed_dpi_and_vertical_gaps() {
+        // Logical: A = 1920x1080 @ 1x at (0,0), B = 1920x1080 @ 2x (tao: 3840x2160 at (0, 2560))
+        // leaving a 200px logical vertical gap (1080..1280). Total logical bounding box: 1920 x 2360.
+        let desk = RgbaImage::from_fn(1920, 2360, |_, y| {
+            let tag = if y < 1080 { 11 } else if y >= 1280 { 22 } else { 0 };
+            image::Rgba([tag, 0, 0, 255])
+        });
+        let a = Screen { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0 };
+        let b = Screen { x: 0, y: 2560, w: 3840, h: 2160, scale: 2.0 };
+        let ca = crop_desktop(&desk, &[a, b], &a);
+        let cb = crop_desktop(&desk, &[a, b], &b);
+        assert_eq!(ca.dimensions(), (1920, 1080));
+        assert_eq!(cb.dimensions(), (1920, 1080));
+        assert_eq!(ca.get_pixel(10, 10)[0], 11);
+        assert_eq!(cb.get_pixel(10, 10)[0], 22);
+    }
+
+    #[test]
+    fn desktop_crop_handles_mixed_dpi_side_by_side() {
+        // Logical: A = 1920x1080 @ 1x at (0,0), B = 1920x1080 @ 2x (tao: 3840x2160 at (3840, 0)).
+        // Portal image rendered at 2x total desktop (7680x2160).
+        let desk = RgbaImage::from_fn(7680, 2160, |x, _| {
+            image::Rgba([if x < 3840 { 33 } else { 44 }, 0, 0, 255])
+        });
+        let a = Screen { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0 };
+        let b = Screen { x: 3840, y: 0, w: 3840, h: 2160, scale: 2.0 };
+        let ca = crop_desktop(&desk, &[a, b], &a);
+        let cb = crop_desktop(&desk, &[a, b], &b);
+        assert_eq!(ca.dimensions(), (3840, 2160));
+        assert_eq!(cb.dimensions(), (3840, 2160));
+        assert_eq!(ca.get_pixel(100, 100)[0], 33);
+        assert_eq!(cb.get_pixel(100, 100)[0], 44);
     }
 }

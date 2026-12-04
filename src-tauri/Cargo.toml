@@ -90,6 +90,7 @@ ocrs = { version = "0.14", default-features = false, features = ["onnx"] }
 x11rb = "0.13"
 zbus = "5"
 rten = "0.28"
+arboard = { version = "3.7.0", features = ["wayland-data-control"] }
 
 
 # Optimize dependencies even in dev builds: screen capture and image conversion are

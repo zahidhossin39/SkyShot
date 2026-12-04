@@ -11,6 +11,9 @@ type SettingsView = {
   captureActive: boolean;
   textActive: boolean;
   wayland: boolean;
+  waylandCaptureTrigger?: string;
+  waylandTextTrigger?: string;
+  waylandDeclined?: boolean;
   prtscConflict: boolean;
   prtscOffer: boolean;
   saveDir: string;
@@ -51,8 +54,30 @@ function render(v: SettingsView) {
     keycaps(b, pretty(action === "capture" ? v.hotkeyCapture : v.hotkeyText));
     b.classList.remove("recording");
   });
-  setStatus($("capture-status"), v.captureActive, v.wayland && "skyshot --capture");
-  setStatus($("text-status"), v.textActive, v.wayland && "skyshot --text");
+  setStatus(
+    $("capture-status"),
+    v.captureActive,
+    v.wayland
+      ? {
+          cmd: "skyshot --capture",
+          preferred: pretty(v.hotkeyCapture),
+          bound: v.waylandCaptureTrigger ?? "",
+          declined: !!v.waylandDeclined,
+        }
+      : undefined,
+  );
+  setStatus(
+    $("text-status"),
+    v.textActive,
+    v.wayland
+      ? {
+          cmd: "skyshot --text",
+          preferred: pretty(v.hotkeyText),
+          bound: v.waylandTextTrigger ?? "",
+          declined: !!v.waylandDeclined,
+        }
+      : undefined,
+  );
   $("prtsc-conflict").hidden = !v.prtscConflict;
   $("use-prtsc").hidden = !v.prtscOffer;
   renderTap(v);
@@ -75,14 +100,30 @@ function render(v: SettingsView) {
   $("ai-remove").hidden = !v.aiKeyHint;
 }
 
-/** `waylandCmd`: on Wayland the desktop owns hotkeys, so point at its own shortcut settings. */
-function setStatus(el: HTMLElement, active: boolean, waylandCmd: string | false = false) {
+type WaylandStatus = { cmd: string; preferred: string; bound: string; declined: boolean };
+
+const normTrigger = (s: string) => s.toLowerCase().replace(/\s+/g, "").replace(/\bwin\b/g, "super");
+
+/** `wayland`: on Wayland the desktop owns hotkeys, so show portal overrides or point at System Settings. */
+function setStatus(el: HTMLElement, active: boolean, wayland?: WaylandStatus) {
   el.className = `status ${active ? "ok" : "bad"}`;
-  el.textContent = active
-    ? "Active"
-    : waylandCmd
-      ? `Not active — confirm it in your desktop's prompt, or add a shortcut in System Settings that runs: ${waylandCmd}`
-      : "Not active — another app is using this shortcut";
+  if (active) {
+    if (wayland?.bound && normTrigger(wayland.bound) !== normTrigger(wayland.preferred)) {
+      el.textContent = `Active — desktop assigned "${wayland.bound}" (overrides preferred "${wayland.preferred}")`;
+    } else if (wayland?.bound) {
+      el.textContent = `Active (${wayland.bound})`;
+    } else {
+      el.textContent = "Active";
+    }
+    return;
+  }
+  if (wayland) {
+    el.textContent = wayland.declined
+      ? `Not active — desktop prompt was cancelled. Click the shortcut or Reset to grant access, or bind: ${wayland.cmd}`
+      : `Not active — confirm it in your desktop's prompt, or add a shortcut in System Settings that runs: ${wayland.cmd}`;
+  } else {
+    el.textContent = "Not active — another app is using this shortcut";
+  }
 }
 
 // ---------------------------------------------------------------- double-tap

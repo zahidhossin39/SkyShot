@@ -14,7 +14,91 @@ REPO="zahidhossin39/SkyShot"
 say() { printf '%s\n' "$*"; }
 fail() { say "Sky Shot install: $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
-as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+as_root() {
+  if [ "$(id -u)" = 0 ]; then
+    "$@"
+  elif have sudo; then
+    sudo "$@"
+  elif have doas; then
+    doas "$@"
+  elif have su; then
+    cmd=""
+    for arg in "$@"; do
+      esc=$(printf '%s' "$arg" | sed "s/'/'\\\\''/g")
+      cmd="$cmd '$esc'"
+    done
+    su -c "${cmd# }"
+  else
+    fail "need root privileges (sudo, doas, or su not found)"
+  fi
+}
+
+os_release_file() {
+  if [ -r /etc/os-release ]; then
+    printf '%s\n' /etc/os-release
+  elif [ -r /usr/lib/os-release ]; then
+    printf '%s\n' /usr/lib/os-release
+  fi
+}
+
+glibc_ok() {
+  ver=""
+  if have getconf; then
+    ver=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '/^glibc / { print $2 }') || ver=""
+  fi
+  if [ -z "$ver" ] && have ldd; then
+    ldd_out=$(LC_ALL=C ldd --version 2>&1 | head -n 1) || true
+    case "$ldd_out" in
+      *musl*) fail "Sky Shot Linux builds require glibc 2.35+ (detected musl libc)" ;;
+      *GLIBC*|*"GNU libc"*|*glibc*)
+        ver=$(printf '%s\n' "$ldd_out" | grep -oE '[0-9]+\.[0-9]+' | tail -n 1) || ver="" ;;
+    esac
+  fi
+  [ -n "$ver" ] || return 0
+  maj=${ver%%.*}
+  min=${ver#*.}
+  min=${min%%.*}
+  case "$maj$min" in
+    ''|*[!0-9]*) return 0 ;;
+  esac
+  if [ "$maj" -lt 2 ] || { [ "$maj" -eq 2 ] && [ "$min" -lt 35 ]; }; then
+    fail "Sky Shot requires glibc 2.35 or newer (found $ver). Try building from source or upgrading your distro."
+  fi
+}
+
+is_immutable_root() {
+  [ -e /run/ostree-booted ] && return 0
+  have transactional-update && return 0
+  osrel=$(os_release_file)
+  if [ -n "$osrel" ] &&
+     grep -qiE '^VARIANT_ID=["'\'']?(silverblue|kinoite|sericea|onyx|sway-atomic|budgie-atomic|cosmic-atomic|aurora|bluefin|bazzite)(["'\'']|$)' "$osrel"; then
+    return 0
+  fi
+  if [ -r /proc/mounts ]; then
+    awk '
+      $2 == "/usr" { usr_opts = $4 }
+      $2 == "/" { root_opts = $4 }
+      END {
+        opts = (usr_opts != "" ? usr_opts : root_opts)
+        n = split(opts, a, ",")
+        for (i = 1; i <= n; i++) if (a[i] == "ro") exit 0
+        exit 1
+      }
+    ' /proc/mounts && return 0
+  fi
+  return 1
+}
+
+has_fuse2() {
+  if PATH="${PATH:-}:/sbin:/usr/sbin" ldconfig -p 2>/dev/null | grep -q 'libfuse\.so\.2'; then
+    return 0
+  fi
+  for lib in /lib/libfuse.so.2* /lib64/libfuse.so.2* /lib/*-linux-gnu/libfuse.so.2* \
+             /usr/lib/libfuse.so.2* /usr/lib64/libfuse.so.2* /usr/lib/*-linux-gnu/libfuse.so.2*; do
+    [ -e "$lib" ] && return 0
+  done
+  return 1
+}
 
 have curl || fail "curl is needed"
 tmp=$(mktemp -d)
@@ -51,54 +135,92 @@ install_mac() {
 
 install_appimage() {
   bin="$HOME/.local/bin"
-  mkdir -p "$bin" "$HOME/.local/share/applications"
+  apps="$HOME/.local/share/applications"
+  icons="$HOME/.local/share/icons/hicolor/128x128/apps"
+  mkdir -p "$bin" "$apps" "$icons"
   fetch "$(pick '\.AppImage$')" "$tmp/SkyShot.AppImage"
   chmod +x "$tmp/SkyShot.AppImage"
   mv -f "$tmp/SkyShot.AppImage" "$bin/SkyShot.AppImage"
-  # The old name (Shutter) and its menu entry.
-  rm -f "$bin/Shutter.AppImage" "$bin/shutter-app" "$bin/sky-shot" "$HOME/.local/share/applications/shutter.desktop" "$HOME/.local/share/applications/sky-shot.desktop"
-  exec_line="$bin/SkyShot.AppImage"
-  # AppImages mount with FUSE 2, which newer Ubuntu doesn't ship; run unpacked instead.
-  if ! ldconfig -p 2>/dev/null | grep -q 'libfuse\.so\.2'; then
-    exec_line="env APPIMAGE_EXTRACT_AND_RUN=1 $exec_line"
-    say "Note: FUSE 2 not found, so Sky Shot runs unpacked (a little slower to start)."
+  # Remove old package/symlink names before creating either symlink or wrapper script.
+  rm -f "$bin/skyshot" "$bin/Shutter.AppImage" "$bin/shutter-app" "$bin/sky-shot" \
+    "$apps/shutter.desktop" "$apps/sky-shot.desktop"
+  if curl -fsSL "https://raw.githubusercontent.com/$REPO/main/src-tauri/icons/128x128.png" -o "$icons/skyshot.png" 2>/dev/null; then
+    :
+  elif (cd "$tmp" && "$bin/SkyShot.AppImage" --appimage-extract "usr/share/icons/hicolor/128x128/apps/*.png" >/dev/null 2>&1); then
+    copied_icon=0
+    for extracted_icon in "$tmp"/squashfs-root/usr/share/icons/hicolor/128x128/apps/*.png; do
+      [ -f "$extracted_icon" ] || continue
+      cp -f "$extracted_icon" "$icons/skyshot.png"
+      copied_icon=1
+      break
+    done
+    [ "$copied_icon" = 1 ] || rm -f "$icons/skyshot.png"
+  else
+    rm -f "$icons/skyshot.png"
   fi
-  cat >"$HOME/.local/share/applications/skyshot.desktop" <<EOF
+  quoted_app=$(printf '%s' "$bin/SkyShot.AppImage" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g')
+  sq_app=$(printf '%s' "$bin/SkyShot.AppImage" | sed "s/'/'\\\\''/g")
+  # AppImages mount with FUSE 2, which newer Ubuntu/Fedora may omit; run unpacked instead.
+  if has_fuse2; then
+    exec_line="\"$quoted_app\""
+    ln -sf "$bin/SkyShot.AppImage" "$bin/skyshot"
+  else
+    exec_line="env APPIMAGE_EXTRACT_AND_RUN=1 \"$quoted_app\""
+    cat >"$bin/skyshot" <<EOF
+#!/bin/sh
+exec env APPIMAGE_EXTRACT_AND_RUN=1 '$sq_app' "\$@"
+EOF
+    chmod +x "$bin/skyshot"
+    say "Note: FUSE 2 (libfuse.so.2) not found, so Sky Shot runs unpacked (a little slower to start)."
+  fi
+  cat >"$apps/skyshot.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=Sky Shot
 Comment=Screenshots with blur, OCR and annotations
 Exec=$exec_line
+Icon=skyshot
+StartupWMClass=skyshot
 Categories=Utility;Graphics;
 Terminal=false
 EOF
-  ln -sf "$bin/SkyShot.AppImage" "$bin/skyshot"
+  if have update-desktop-database; then update-desktop-database "$apps" >/dev/null 2>&1 || true; fi
+  if have gtk-update-icon-cache; then gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true; fi
+  case ":${PATH:-}:" in
+    *":$bin:"*) ;;
+    *) say "Note: $bin is not in your PATH. Add it to run 'skyshot' from a terminal." ;;
+  esac
   say "Installed $bin/SkyShot.AppImage (updates itself from Settings)"
 }
 
 install_linux() {
   [ "$(uname -m)" = x86_64 ] || fail "only x86_64 builds so far (this is $(uname -m))"
+  glibc_ok
   id_like=""
-  if [ -r /etc/os-release ]; then id_like=$(. /etc/os-release && echo "${ID:-} ${ID_LIKE:-}"); fi
+  osrel=$(os_release_file)
+  if [ -n "$osrel" ]; then id_like=$(. "$osrel" && echo "${ID:-} ${ID_LIKE:-}"); fi
   format=${SKYSHOT_FORMAT:-}
   if [ -z "$format" ]; then
-    if have apt-get && echo "$id_like" | grep -qiE 'debian|ubuntu'; then format=deb
+    if is_immutable_root; then format=appimage
+    elif have apt-get && echo "$id_like" | grep -qiE 'debian|ubuntu'; then format=deb
     elif { have dnf || have zypper; } && echo "$id_like" | grep -qiE 'fedora|rhel|centos|suse'; then format=rpm
     else format=appimage; fi
   fi
   case "$format" in
     deb)
       fetch "$(pick '_amd64\.deb$')" "$tmp/skyshot.deb"
+      chmod a+rx "$tmp"
+      chmod a+r "$tmp/skyshot.deb"
       as_root apt-get install -y "$tmp/skyshot.deb" ;;
     rpm)
       fetch "$(pick '\.x86_64\.rpm$')" "$tmp/skyshot.rpm"
-      if have dnf; then as_root dnf install -y "$tmp/skyshot.rpm"
+      if have dnf; then as_root dnf install -y --nogpgcheck "$tmp/skyshot.rpm"
       else as_root zypper --non-interactive install --allow-unsigned-rpm "$tmp/skyshot.rpm"; fi ;;
     appimage) install_appimage ;;
     *) fail "unknown SKYSHOT_FORMAT '$format' (use appimage, deb or rpm)" ;;
   esac
   say "Done. Open Sky Shot from your app menu."
-  if [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  if [ -n "${WAYLAND_DISPLAY:-}" ] || [ "${XDG_SESSION_TYPE:-}" = wayland ]; then
     say "Wayland: on first start your desktop asks to confirm Sky Shot's shortcuts. If it"
     say "doesn't, add one in your desktop's keyboard settings that runs:  skyshot --capture"
   fi

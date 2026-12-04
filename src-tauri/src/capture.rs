@@ -22,6 +22,18 @@ pub struct OpenPayload {
     pub mode: Mode,
     pub width: u32,
     pub height: u32,
+    pub wayland: bool,
+}
+
+fn is_wayland() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        screens::wayland()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 fn overlay_windows(app: &AppHandle) -> Vec<WebviewWindow> {
@@ -141,6 +153,7 @@ fn open(app: &AppHandle, mode: Mode) -> Result<(), String> {
     let shots = screens::capture_all(app)?;
     let capture_ms = t0.elapsed().as_millis();
     let bounds: Vec<Screen> = shots.iter().map(|(b, _)| *b).collect();
+    let mode_wayland = is_wayland();
 
     for (i, (b, img)) in shots.into_iter().enumerate() {
         let label = format!("{PREFIX}{i}");
@@ -154,7 +167,7 @@ fn open(app: &AppHandle, mode: Mode) -> Result<(), String> {
         app.emit_to(
             EventTarget::webview_window(&label),
             "overlay:open",
-            OpenPayload { mode, width, height },
+            OpenPayload { mode, width, height, wayland: mode_wayland },
         )
         .map_err(|e| e.to_string())?;
     }
@@ -188,10 +201,14 @@ fn place(win: &WebviewWindow, b: &Screen) {
         let _ = win.set_position(tauri::PhysicalPosition::new(b.x, b.y));
         let _ = win.set_size(tauri::PhysicalSize::new(b.w, b.h));
     }
-    // Wayland ignores window positions; fullscreen is the one placement it honours.
+    // Wayland ignores window positions; fullscreen on the specific output is what compositors honour.
     #[cfg(target_os = "linux")]
     if screens::wayland() {
-        let _ = win.set_fullscreen(true);
+        let cx = b.x as f64 + (b.w.max(2) as f64) * 0.5;
+        let cy = b.y as f64 + (b.h.max(2) as f64) * 0.5;
+        if win.set_fullscreen_on_monitor(tauri::PhysicalPosition::new(cx, cy)).is_err() {
+            let _ = win.set_fullscreen(true);
+        }
     }
 }
 
@@ -238,7 +255,7 @@ pub fn pending(app: &AppHandle, label: &str) -> Option<OpenPayload> {
     let mode = state.session.lock().unwrap().as_ref()?.mode;
     let frames = state.frames.lock().unwrap();
     let f = frames.get(label)?;
-    Some(OpenPayload { mode, width: f.width, height: f.height })
+    Some(OpenPayload { mode, width: f.width, height: f.height, wayland: is_wayland() })
 }
 
 pub fn take_frame(app: &AppHandle, label: &str) -> Option<Frame> {
@@ -318,6 +335,10 @@ pub fn close(app: &AppHandle) {
     *state.session.lock().unwrap() = None;
     state.frames.lock().unwrap().clear();
     for w in overlay_windows(app) {
+        #[cfg(target_os = "linux")]
+        if screens::wayland() {
+            let _ = w.set_fullscreen(false);
+        }
         // Hide first: the reset shrinks the canvases, which flashed black while still visible.
         let _ = w.hide();
         let _ = app.emit_to(EventTarget::webview_window(w.label()), "overlay:reset", ());

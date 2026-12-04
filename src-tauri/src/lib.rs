@@ -244,6 +244,10 @@ async fn finish(app: AppHandle, request: Request<'_>) -> Result<Option<String>, 
 /// The overlay closes so the wheel reaches the real window under it.
 #[tauri::command]
 fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32, h: u32) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if screens::wayland() {
+        return Err("Scrolling capture isn't supported on Wayland yet (switch to an X11 session for scrolling capture).".into());
+    }
     let idx: usize = window.label().trim_start_matches("overlay-").parse().map_err(|_| "not an overlay")?;
     #[cfg(target_os = "macos")]
     if !os::mac::input_access() {
@@ -262,6 +266,7 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
         std::thread::sleep(std::time::Duration::from_millis(250)); // let the overlay disappear
         let back = app.cursor_position().ok();
         let parked = std::cell::Cell::new(None); // (x, y, points per pixel) where the cursor was put
+        let input = scroll::Input::new();
         let result = (|| -> Result<image::RgbaImage, String> {
             let (mon, capture) = screens::grabber(&app, idx)?;
             let (mx, my) = (mon.x, mon.y);
@@ -271,22 +276,22 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
             let k = mon.scale;
             let (cx, cy) = (mx + ((x + w / 2) as f64 / k) as i32, my + ((y + h / 2) as f64 / k) as i32);
             parked.set(Some((cx, cy, k)));
-            scroll::move_cursor(cx, cy);
+            input.move_cursor(cx, cy);
             // No "hands off" toast here: it slid into the area being captured and got stitched in.
             let go_on = |n| {
-                if scroll::user_interrupted(cx, cy) {
+                if input.user_interrupted(cx, cy) {
                     return false;
                 }
-                scroll::wheel(n);
+                input.wheel(n);
                 std::thread::sleep(std::time::Duration::from_millis(60)); // let the scroll start
-                !scroll::user_interrupted(cx, cy)
+                !input.user_interrupted(cx, cy)
             };
             scroll::run_with(grab, go_on, scroll::SETTLE_MS)
         })();
         // Put the cursor back, unless the user already took it.
         if let (Some(p), Some((cx, cy, k))) = (back, parked.get())
-            && !scroll::user_interrupted(cx, cy) {
-                scroll::move_cursor((p.x / k) as i32, (p.y / k) as i32);
+            && !input.user_interrupted(cx, cy) {
+                input.move_cursor((p.x / k) as i32, (p.y / k) as i32);
             }
         scroll::ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
         crate::log!("[scroll] {x},{y} {w}x{h} -> {:?}", result.as_ref().map(|i| i.dimensions()));
@@ -399,6 +404,9 @@ struct SettingsView {
     text_active: bool,
     /// Hotkeys go through the desktop's GlobalShortcuts portal (Settings explains that).
     wayland: bool,
+    wayland_capture_trigger: String,
+    wayland_text_trigger: String,
+    wayland_declined: bool,
     /// Windows: a hotkey is PrtSc alone, but Snipping Tool also opens on PrtSc.
     prtsc_conflict: bool,
     /// Windows: offer "Use PrtSc alone" (capture isn't PrtSc alone yet).
@@ -423,6 +431,9 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         capture_active: hotkeys::is_active(app, "capture", &s.hotkey_capture),
         text_active: hotkeys::is_active(app, "text", &s.hotkey_text),
         wayland: hotkeys::wayland(),
+        wayland_capture_trigger: hotkeys::wayland_trigger_spaced("capture"),
+        wayland_text_trigger: hotkeys::wayland_trigger_spaced("text"),
+        wayland_declined: s.wayland_shortcuts_declined,
         prtsc_conflict: cfg!(windows)
             && (s.hotkey_capture == "PrintScreen" || s.hotkey_text == "PrintScreen")
             && hotkeys::snipping_owns_prtsc(),
@@ -501,8 +512,16 @@ fn reset_hotkeys(app: AppHandle) -> Result<SettingsView, String> {
     let d = settings::Settings::default();
     s.hotkey_capture = d.hotkey_capture;
     s.hotkey_text = d.hotkey_text;
+    s.wayland_shortcuts_declined = false;
     settings::save(&app, &s)?;
     *state.settings.lock().unwrap() = s;
+    #[cfg(target_os = "linux")]
+    if hotkeys::wayland() {
+        let s = state.settings.lock().unwrap().clone();
+        crate::portal_keys::request_rebind();
+        crate::portal_keys::bind(&app, &s.hotkey_capture, &s.hotkey_text);
+        return Ok(settings_view(&app));
+    }
     hotkeys::register_all(&app);
     Ok(settings_view(&app))
 }
@@ -584,23 +603,214 @@ fn set_ai(app: AppHandle, provider: String, key: Option<String>) -> Result<Setti
 #[tauri::command]
 fn set_autostart(app: AppHandle, enabled: bool) -> Result<SettingsView, String> {
     let al = app.autolaunch();
-    if enabled { al.enable() } else { al.disable() }.map_err(|e| e.to_string())?;
+    if enabled {
+        al.enable().map_err(|e| e.to_string())?;
+        #[cfg(target_os = "linux")]
+        fix_linux_autostart(&app)?;
+    } else {
+        al.disable().map_err(|e| e.to_string())?;
+        #[cfg(target_os = "linux")]
+        remove_legacy_autostart(&app);
+    }
     Ok(settings_view(&app))
 }
 
-/// "Start with Windows" stores the exe path that turned it on. If that was a stray copy (one
-/// launched from a packaged app like Claude desktop lives in its private LocalCache), sign-in
-/// kept starting that old copy and updates never showed. So whenever the real install starts,
-/// point the entry back at itself.
+fn is_stray_autostart_exe(exe: &std::path::Path, has_appimage_env: bool) -> bool {
+    let s = exe.to_string_lossy();
+    #[cfg(windows)]
+    {
+        let _ = has_appimage_env;
+        s.contains(r"\Packages\") && s.contains(r"\LocalCache\")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        (!has_appimage_env && s.contains("/tmp/.mount_"))
+            || s.contains("/target/debug/")
+            || s.contains("/target/release/")
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (s, has_appimage_env);
+        false
+    }
+}
+
+/// Re-point autostart at the current install on launch (moving an AppImage or upgrading
+/// from "Sky Shot.desktop" -> "skyshot.desktop"), and keep AppImages runnable without FUSE 2.
 fn refresh_autostart(app: &AppHandle) {
     let al = app.autolaunch();
     let Ok(exe) = std::env::current_exe() else { return };
-    let stray = exe.to_string_lossy().contains(r"\Packages\") && exe.to_string_lossy().contains(r"\LocalCache\");
-    if !stray && al.is_enabled().unwrap_or(false)
-        && let Err(e) = al.enable()
-    {
-        crate::log!("[autostart] refresh failed: {e}");
+    let stray = is_stray_autostart_exe(&exe, std::env::var_os("APPIMAGE").is_some());
+    if stray {
+        return;
     }
+    #[cfg(target_os = "linux")]
+    let should_refresh = al.is_enabled().unwrap_or(false)
+        || legacy_autostart_file(app).is_some_and(|p| p.exists());
+    #[cfg(not(target_os = "linux"))]
+    let should_refresh = al.is_enabled().unwrap_or(false);
+
+    if should_refresh {
+        if let Err(e) = al.enable() {
+            crate::log!("[autostart] refresh failed: {e}");
+        } else {
+            #[cfg(target_os = "linux")]
+            if let Err(e) = fix_linux_autostart(app) {
+                crate::log!("[autostart] Linux desktop fixup failed: {e}");
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn autostart_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path().home_dir().ok().map(|h| h.join(".config").join("autostart"))
+}
+
+#[cfg(target_os = "linux")]
+fn legacy_autostart_file(app: &AppHandle) -> Option<std::path::PathBuf> {
+    autostart_dir(app).map(|d| d.join("Sky Shot.desktop"))
+}
+
+#[cfg(target_os = "linux")]
+fn remove_legacy_autostart(app: &AppHandle) {
+    if let Some(p) = legacy_autostart_file(app)
+        && p.exists()
+    {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn fix_linux_autostart(app: &AppHandle) -> Result<(), String> {
+    let Some(dir) = autostart_dir(app) else {
+        return Ok(());
+    };
+    let desktop = dir.join(format!("{}.desktop", app.package_info().name));
+    if !desktop.exists() {
+        return Ok(());
+    }
+    let current = std::fs::read_to_string(&desktop).map_err(|e| e.to_string())?;
+    let appimage_env = std::env::var("APPIMAGE").ok().filter(|v| !v.is_empty());
+    let target = if let Some(ref ai) = appimage_env {
+        ai.clone()
+    } else if let Ok(exe) = std::env::current_exe() {
+        let s = exe.to_string_lossy().into_owned();
+        if s.contains("/tmp/.mount_") {
+            app.path()
+                .home_dir()
+                .ok()
+                .map(|h| h.join(".local/bin/SkyShot.AppImage"))
+                .filter(|p| p.exists())
+                .map(|p| p.display().to_string())
+                .unwrap_or(s)
+        } else {
+            s
+        }
+    } else {
+        return Ok(());
+    };
+    let is_appimage = appimage_env.is_some() || target.ends_with(".AppImage");
+    let extract = is_appimage
+        && (!linux_has_fuse2()
+            || std::env::var("APPIMAGE_EXTRACT_AND_RUN")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true")));
+    let patched = patch_linux_autostart_desktop(&current, &target, extract);
+    if patched != current {
+        std::fs::write(&desktop, patched).map_err(|e| e.to_string())?;
+    }
+    remove_legacy_autostart(app);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_has_fuse2() -> bool {
+    let dirs = [
+        "/lib",
+        "/lib64",
+        "/usr/lib",
+        "/usr/lib64",
+        "/lib/x86_64-linux-gnu",
+        "/usr/lib/x86_64-linux-gnu",
+        "/lib/aarch64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+    ];
+    for d in dirs {
+        if let Ok(entries) = std::fs::read_dir(d) {
+            for e in entries.flatten() {
+                if e.file_name().to_string_lossy().starts_with("libfuse.so.2") {
+                    return true;
+                }
+            }
+        }
+    }
+    for root in ["/lib", "/usr/lib"] {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for e in entries.flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir())
+                    && let Ok(sub) = std::fs::read_dir(e.path())
+                {
+                    for f in sub.flatten() {
+                        if f.file_name().to_string_lossy().starts_with("libfuse.so.2") {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn quote_desktop_exec_arg(s: &str) -> String {
+    if !s.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\\' | '$' | '`' | '\'' | ';')) {
+        return s.to_string();
+    }
+    let escaped = s
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`");
+    format!("\"{escaped}\"")
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn patch_linux_autostart_desktop(content: &str, target_path: &str, extract_and_run: bool) -> String {
+    let quoted = quote_desktop_exec_arg(target_path);
+    let exec_line = if extract_and_run {
+        format!("Exec=env APPIMAGE_EXTRACT_AND_RUN=1 {quoted}")
+    } else {
+        format!("Exec={quoted}")
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let mut has_wmclass = false;
+    let mut has_icon = false;
+    for line in content.lines() {
+        if line.starts_with("Exec=") {
+            lines.push(exec_line.clone());
+        } else if line == "Name=skyshot" {
+            lines.push("Name=Sky Shot".to_string());
+        } else {
+            if line.starts_with("StartupWMClass=") {
+                has_wmclass = true;
+            } else if line.starts_with("Icon=") {
+                has_icon = true;
+            }
+            lines.push(line.to_string());
+        }
+    }
+    if !has_icon {
+        lines.push("Icon=skyshot".to_string());
+    }
+    if !has_wmclass {
+        lines.push("StartupWMClass=skyshot".to_string());
+    }
+    let mut out = lines.join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -758,4 +968,36 @@ pub fn run() {
                 api.prevent_exit();
             }
         });
+}
+
+#[cfg(test)]
+mod autostart_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn desktop_patching_adds_extract_and_run_and_quotes_spaces() {
+        let sample = "[Desktop Entry]\nType=Application\nName=skyshot\nExec=/tmp/.mount_SkySho123/usr/bin/skyshot \nTerminal=false\n";
+        let out = patch_linux_autostart_desktop(sample, "/home/alice my/.local/bin/SkyShot.AppImage", true);
+        assert!(out.contains("Name=Sky Shot\n"));
+        assert!(out.contains("Exec=env APPIMAGE_EXTRACT_AND_RUN=1 \"/home/alice my/.local/bin/SkyShot.AppImage\"\n"));
+        assert!(out.contains("Icon=skyshot\n"));
+        assert!(out.contains("StartupWMClass=skyshot\n"));
+    }
+
+    #[test]
+    fn desktop_patching_with_fuse2_avoids_extract_env() {
+        let sample = "[Desktop Entry]\nType=Application\nName=skyshot\nExec=/opt/SkyShot.AppImage\n";
+        let out = patch_linux_autostart_desktop(sample, "/opt/SkyShot.AppImage", false);
+        assert!(out.contains("Exec=/opt/SkyShot.AppImage\n"));
+        assert!(!out.contains("APPIMAGE_EXTRACT_AND_RUN"));
+    }
+
+    #[test]
+    fn stray_autostart_detects_unpacked_and_target_builds() {
+        assert!(is_stray_autostart_exe(Path::new("/tmp/.mount_SkyShoXYZ/usr/bin/skyshot"), false) || !cfg!(target_os = "linux"));
+        assert!(!is_stray_autostart_exe(Path::new("/tmp/.mount_SkyShoXYZ/usr/bin/skyshot"), true));
+        assert!(is_stray_autostart_exe(Path::new("/work/SkyShot/src-tauri/target/debug/skyshot"), false) || !cfg!(target_os = "linux"));
+        assert!(!is_stray_autostart_exe(Path::new("/usr/bin/skyshot"), false));
+    }
 }

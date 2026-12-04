@@ -8,7 +8,7 @@ export type Step =
   | { kind: "wait"; text: string } // keep recording, show this on the button
   | { kind: "commit"; accel: string };
 
-const MODIFIER = /^(Control|Shift|Alt|Meta|OS)(Left|Right)?$/;
+const MODIFIER = /^(Control|Shift|Alt|Meta|OS|Super)(Left|Right)?$/;
 // Keys that can't be a hotkey. A Mac's fn/globe key arrives as its own key ("Fn"), so it
 // used to be saved straight away, without modifiers, and refused.
 const UNUSABLE = /^(Fn|FnLock|CapsLock|NumLock|ScrollLock|Unidentified)?$/;

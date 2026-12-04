@@ -17,7 +17,7 @@ type Tool = "select" | RedactTool | NoteKind;
 const isRedact = (t: Tool): t is RedactTool => t === "blur" || t === "pixelate" || t === "box";
 const isNote = (t: Tool): t is NoteKind => t !== "select" && !isRedact(t);
 type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
-type OpenPayload = { mode: Mode; width: number; height: number };
+type OpenPayload = { mode: Mode; width: number; height: number; wayland?: boolean };
 type Op = { tool: RedactTool; rects: Rect[] };
 type Pick = { rect: Rect; on: boolean };
 /** Smart Redact in progress: every OCR word (click to add) and the suggested boxes. */
@@ -69,6 +69,7 @@ const base = document.createElement("canvas");
 const bctx = base.getContext("2d")!;
 
 let mode: Mode = "capture";
+let onWayland = false;
 let W = 0;
 let H = 0;
 let original: ImageData | null = null;
@@ -445,6 +446,8 @@ function updateChrome() {
       b.classList.toggle("active", b.dataset.tool === tool),
     );
     toolbar.querySelector<HTMLButtonElement>('[data-action="undo"]')!.disabled = history.length === 0;
+    const scrollBtn = toolbar.querySelector<HTMLButtonElement>('[data-action="scroll"]');
+    if (scrollBtn) scrollBtn.hidden = onWayland;
     toolbar.querySelector<HTMLElement>(".swatch")!.style.background = color;
     const opts = toolbar.querySelector<HTMLElement>(".pen-opts")!;
     opts.hidden = colorOpen || (tool !== "pen" && notes[picked]?.kind !== "pen");
@@ -579,6 +582,7 @@ async function open(p: OpenPayload) {
   opened = true;
   try {
     mode = p.mode;
+    onWayland = !!p.wayland;
     W = p.width;
     H = p.height;
     view.width = ui.width = base.width = W;
@@ -613,6 +617,7 @@ function reset() {
   document.body.classList.remove("leaving");
   document.body.classList.add("pre"); // next open starts with the dim invisible
   opened = false;
+  onWayland = false;
   busy = false;
   original = null;
   sel = null;
@@ -706,7 +711,7 @@ void invoke<boolean>("get_pinning").then(showPinning, () => {});
 void getCurrentWebviewWindow().listen<boolean>("pinning:changed", (e) => showPinning(e.payload));
 
 async function scrollCapture() {
-  if (!sel || busy) return;
+  if (!sel || busy || onWayland) return;
   busy = true;
   await leave();
   try {
@@ -1543,7 +1548,7 @@ window.addEventListener("keydown", (e) => {
     if ((k === "delete" || k === "backspace") && (notes[picked] || pickedRect())) return deletePicked(), true;
     if (k === "c") return cycleColor(), true;
     if (k === "f") return void togglePinning(), true;
-    if (k === "l") return scrollCapture(), true;
+    if (k === "l" && !onWayland) return scrollCapture(), true;
     const tools: Record<string, Tool> = {
       v: "select", b: "blur", p: "pixelate", r: "box",
       a: "arrow", o: "rect", h: "mark", w: "text", n: "step", d: "pen",

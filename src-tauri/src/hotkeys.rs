@@ -73,19 +73,25 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
 /// (Re)register both hotkeys from settings. Failures (key taken by another app) are
 /// left unregistered; the settings window shows them as inactive.
 pub fn register_all(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.hotkeys_paused.load(std::sync::atomic::Ordering::SeqCst) {
+        #[cfg(not(target_os = "linux"))]
+        let _ = app.global_shortcut().unregister_all();
+        #[cfg(target_os = "linux")]
+        if !wayland() {
+            let _ = app.global_shortcut().unregister_all();
+        }
+        return;
+    }
     #[cfg(target_os = "linux")]
     if wayland() {
         // No X11 grab here: through XWayland it only fires while an X11 window has focus.
-        let s = app.state::<AppState>().settings.lock().unwrap().clone();
+        let s = state.settings.lock().unwrap().clone();
         crate::portal_keys::bind(app, &s.hotkey_capture, &s.hotkey_text);
         return;
     }
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
-    let state = app.state::<AppState>();
-    if state.hotkeys_paused.load(std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
     let settings = state.settings.lock().unwrap().clone();
     for accel in [&settings.hotkey_capture, &settings.hotkey_text] {
         if let Ok(sc) = parse(accel)
@@ -105,6 +111,30 @@ pub fn is_active(app: &AppHandle, action: &str, accel: &str) -> bool {
     parse(accel)
         .map(|sc| app.global_shortcut().is_registered(sc))
         .unwrap_or(false)
+}
+
+/// Active display string for tray menu (Wayland uses desktop-assigned portal trigger).
+pub fn display_label(action: &str, accel: &str) -> String {
+    #[cfg(target_os = "linux")]
+    if wayland() {
+        return crate::portal_keys::bound(action).unwrap_or_default();
+    }
+    let _ = action;
+    pretty(accel)
+}
+
+#[cfg(target_os = "linux")]
+pub fn wayland_trigger_spaced(action: &str) -> String {
+    if wayland() {
+        crate::portal_keys::bound_spaced(action).unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn wayland_trigger_spaced(_action: &str) -> String {
+    String::new()
 }
 
 /// Change one hotkey. Test-registers it first so we can tell the user if it's taken.
@@ -136,8 +166,15 @@ pub fn set(app: &AppHandle, action: &str, accel: &str) -> Result<(), String> {
         "capture" => settings.hotkey_capture = accel.to_string(),
         _ => settings.hotkey_text = accel.to_string(),
     }
+    settings.wayland_shortcuts_declined = false;
     crate::settings::save(app, &settings)?;
     *state.settings.lock().unwrap() = settings;
+    #[cfg(target_os = "linux")]
+    if wayland() {
+        crate::portal_keys::request_rebind();
+        crate::portal_keys::bind(app, &app.state::<AppState>().settings.lock().unwrap().hotkey_capture.clone(), &app.state::<AppState>().settings.lock().unwrap().hotkey_text.clone());
+        return Ok(());
+    }
     register_all(app);
     Ok(())
 }
@@ -180,6 +217,7 @@ pub fn pretty(accel: &str) -> String {
         .map(|part| match part {
             "PrintScreen" => "PrtSc".to_string(),
             "Super" | "Meta" if cfg!(target_os = "macos") => "Cmd".to_string(),
+            "Super" | "Meta" if cfg!(target_os = "linux") => "Super".to_string(),
             "Alt" if cfg!(target_os = "macos") => "Option".to_string(),
             "Super" | "Meta" => "Win".to_string(),
             p if p.starts_with("Key") && p.len() == 4 => p[3..].to_string(),

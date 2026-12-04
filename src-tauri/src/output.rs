@@ -6,22 +6,42 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 
+#[cfg(target_os = "linux")]
+static LINUX_CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+fn with_clipboard<T>(mut f: impl FnMut(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Result<T, String> {
+    let mut guard = LINUX_CLIPBOARD.lock().unwrap();
+    if let Some(cb) = guard.as_mut() {
+        if let Ok(v) = f(cb) {
+            return Ok(v);
+        }
+        *guard = None;
+    }
+    let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {e}"))?;
+    let res = f(&mut cb).map_err(|e| format!("Clipboard error: {e}"))?;
+    *guard = Some(cb);
+    Ok(res)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn with_clipboard<T>(mut f: impl FnMut(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Result<T, String> {
+    let mut cb = arboard::Clipboard::new().map_err(|e| format!("Clipboard error: {e}"))?;
+    f(&mut cb).map_err(|e| format!("Clipboard error: {e}"))
+}
+
 pub fn copy_image(rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
-    arboard::Clipboard::new()
-        .and_then(|mut c| {
-            c.set_image(arboard::ImageData {
-                width: width as usize,
-                height: height as usize,
-                bytes: Cow::Borrowed(rgba),
-            })
+    with_clipboard(|c| {
+        c.set_image(arboard::ImageData {
+            width: width as usize,
+            height: height as usize,
+            bytes: Cow::Borrowed(rgba),
         })
-        .map_err(|e| format!("Clipboard error: {e}"))
+    })
 }
 
 pub fn copy_text(text: &str) -> Result<(), String> {
-    arboard::Clipboard::new()
-        .and_then(|mut c| c.set_text(text))
-        .map_err(|e| format!("Clipboard error: {e}"))
+    with_clipboard(|c| c.set_text(text))
 }
 
 fn save_png(path: &PathBuf, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {

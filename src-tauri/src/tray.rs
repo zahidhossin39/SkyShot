@@ -59,12 +59,65 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn supports_macos_native_accel(accel: &str) -> bool {
+    let trimmed = accel.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    // PrintScreen/ScrollLock/Pause map to opaque private-use Unicode glyphs in NSMenu.
+    let key = trimmed.rsplit('+').next().unwrap_or(trimmed).trim();
+    !matches!(key, "PrintScreen" | "ScrollLock" | "Pause")
+        && hotkeys::parse(trimmed).is_ok()
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn update_shortcut_item(item: &MenuItem<tauri::Wry>, base: &str, action: &str, accel: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        if supports_macos_native_accel(accel) && item.set_accelerator(Some(accel)).is_ok() {
+            let _ = item.set_text(base);
+            return;
+        }
+        let _ = item.set_accelerator(None::<&str>);
+        let label = hotkeys::display_label(action, accel);
+        let _ = item.set_text(if label.is_empty() {
+            base.to_string()
+        } else {
+            format!("{base} ({label})")
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let label = hotkeys::display_label(action, accel);
+        let _ = item.set_text(if label.is_empty() {
+            base.to_string()
+        } else {
+            format!("{base}\t{label}")
+        });
+    }
+}
+
 /// Show the current hotkeys next to the menu items.
 pub fn refresh_labels(app: &AppHandle) {
     let state = app.state::<AppState>();
     let settings = state.settings.lock().unwrap().clone();
     if let Some((capture_i, text_i)) = state.tray_items.lock().unwrap().as_ref() {
-        let _ = capture_i.set_text(format!("Capture region\t{}", hotkeys::pretty(&settings.hotkey_capture)));
-        let _ = text_i.set_text(format!("Grab text\t{}", hotkeys::pretty(&settings.hotkey_text)));
+        update_shortcut_item(capture_i, "Capture region", "capture", &settings.hotkey_capture);
+        update_shortcut_item(text_i, "Grab text", "text", &settings.hotkey_text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::supports_macos_native_accel;
+
+    #[test]
+    fn macos_tray_accel_skips_non_mac_keys() {
+        assert!(supports_macos_native_accel("Alt+KeyS"));
+        assert!(supports_macos_native_accel("Alt+Shift+KeyS"));
+        assert!(supports_macos_native_accel("Super+KeyC"));
+        assert!(!supports_macos_native_accel("Ctrl+PrintScreen"));
+        assert!(!supports_macos_native_accel(""));
     }
 }
