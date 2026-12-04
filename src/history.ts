@@ -4,9 +4,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { matches, snippet } from "./search";
-
-// Macs use Cmd where Windows and Linux use Ctrl.
-const primary = (e: KeyboardEvent) => (navigator.userAgent.includes("Mac") ? e.metaKey : e.ctrlKey);
+import { isPrimaryMod } from "./platform";
 
 type Entry = { id: string; created: number; width: number; height: number; text: string; starred: boolean };
 
@@ -126,28 +124,39 @@ async function copy(e: Entry) {
 
 const viewer = $("viewer");
 const viewerImg = $<HTMLImageElement>("viewer-img");
-let viewing: Entry | null = null;
+let viewingId: string | null = null;
 let shown: Entry[] = [];
 
+const currentViewing = () => (viewingId ? entries.find((x) => x.id === viewingId) ?? null : null);
+
 function view(e: Entry | null) {
-  viewing = e;
+  viewingId = e ? e.id : null;
   viewer.hidden = !e;
-  if (!e) return;
-  viewerImg.src = shot(`${e.id}.png`);
-  const i = shown.indexOf(e);
+  if (!e) {
+    delete viewerImg.dataset.id;
+    return;
+  }
+  if (viewerImg.dataset.id !== e.id) {
+    viewerImg.dataset.id = e.id;
+    viewerImg.src = shot(`${e.id}.png`);
+  }
+  const i = shown.findIndex((x) => x.id === e.id);
   $("viewer-info").textContent = `${when(e.created)} · ${e.width}×${e.height}`;
   $<HTMLButtonElement>("viewer-prev").disabled = i <= 0;
   $<HTMLButtonElement>("viewer-next").disabled = i < 0 || i >= shown.length - 1;
 }
 
 function step(d: number) {
-  const i = viewing ? shown.indexOf(viewing) : -1;
+  const i = viewingId ? shown.findIndex((x) => x.id === viewingId) : -1;
   if (i >= 0 && shown[i + d]) view(shown[i + d]);
 }
 
 $("viewer-prev").onclick = () => step(-1);
 $("viewer-next").onclick = () => step(1);
-$("viewer-copy").onclick = () => viewing && copy(viewing);
+$("viewer-copy").onclick = () => {
+  const cur = currentViewing();
+  if (cur) void copy(cur);
+};
 $("viewer-close").onclick = () => view(null);
 viewer.addEventListener("click", (ev) => ev.target === viewer && view(null)); // click the backdrop
 
@@ -160,6 +169,7 @@ function render() {
   empty.textContent = entries.length
     ? "Nothing matches. Search looks at the text in each screenshot (hidden or redacted text isn't included)."
     : "No screenshots yet. Everything you copy or save shows up here, searchable by its text.";
+  if (viewingId !== null) view(currentViewing());
 }
 
 async function load() {
@@ -171,15 +181,16 @@ async function load() {
 q.addEventListener("input", render);
 onlyStarred.addEventListener("change", render);
 window.addEventListener("keydown", (e) => {
+  const viewing = currentViewing();
   if (viewing) {
     if (e.key === "Escape") view(null);
     else if (e.key === "ArrowLeft") step(-1);
     else if (e.key === "ArrowRight") step(1);
-    else if (primary(e) && e.key.toLowerCase() === "c") copy(viewing);
+    else if (isPrimaryMod(e) && e.key.toLowerCase() === "c") void copy(viewing);
     else return;
     return e.preventDefault();
   }
-  if ((primary(e) && e.key.toLowerCase() === "f") || (e.key === "/" && document.activeElement !== q)) {
+  if ((isPrimaryMod(e) && e.key.toLowerCase() === "f") || (e.key === "/" && document.activeElement !== q)) {
     e.preventDefault();
     q.focus();
     q.select();

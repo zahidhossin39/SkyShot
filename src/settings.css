@@ -584,6 +584,7 @@ select {
   background: var(--md-row)
     url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 10l5 5 5-5z' fill='%23899295'/%3E%3C/svg%3E")
     no-repeat right 8px center / 22px;
+  -webkit-appearance: none;
   appearance: none;
   cursor: pointer;
   transition: border-color 150ms;
@@ -838,7 +839,7 @@ button.hotkey.recording {
 
 .keys div {
   display: grid;
-  grid-template-columns: 88px 1fr;
+  grid-template-columns: 96px 1fr;
   align-items: center;
   gap: 10px;
   min-height: 44px;
@@ -879,4 +880,36 @@ button.hotkey.recording {
   button.hotkey.recording {
     animation: none;
   }
+}
+
+.error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 620px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+  font-size: 13px;
+}
+
+.error-banner .banner-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.error-banner .banner-close:hover {
+  background: color-mix(in srgb, currentColor var(--md-state-hover), transparent);
 }

@@ -56,8 +56,12 @@ export function avgLuma(px: Uint8ClampedArray) {
 export const DARK_LUMA = 110;
 
 // Brightness under a highlight, cached per rect: notes redraw on every mouse move, and a
-// rect is never changed in place (dragging or moving makes a new one).
-const darkCache = new WeakMap<Rect, boolean>();
+// rect is never changed in place (dragging or moving makes a new one). Cleared when redaction
+// `ops` change so moved/added/removed redactions update highlighter contrast immediately.
+let darkCache = new WeakMap<Rect, boolean>();
+export function clearDarkCache() {
+  darkCache = new WeakMap<Rect, boolean>();
+}
 let probeCtx: CanvasRenderingContext2D | undefined; // made on first use: node tests import this file
 const probeOf = () => (probeCtx ??= Object.assign(document.createElement("canvas"), { width: 32, height: 32 })
   .getContext("2d", { willReadFrequently: true })!);
@@ -241,6 +245,33 @@ export function moved(n: Note, dx: number, dy: number): Note {
     default:
       return { ...n, at: t(n.at) };
   }
+}
+
+/** Highlighter rect from drag points: single-axis swipes expand to a readable line thickness
+ * so horizontal/vertical text highlights aren't dropped as tiny, while accidental clicks stay < 4*s. */
+export function markRect(origin: Point, q: Point, bounds: Rect, s: number): Rect {
+  const x0 = Math.max(bounds.x, Math.min(bounds.x + bounds.w, origin.x));
+  const y0 = Math.max(bounds.y, Math.min(bounds.y + bounds.h, origin.y));
+  const x1 = Math.max(bounds.x, Math.min(bounds.x + bounds.w, q.x));
+  const y1 = Math.max(bounds.y, Math.min(bounds.y + bounds.h, q.y));
+  let x = Math.min(x0, x1);
+  let y = Math.min(y0, y1);
+  let w = Math.abs(x1 - x0);
+  let h = Math.abs(y1 - y0);
+  const dragMin = 6 * s;
+  const minThick = Math.max(4 * s, Math.round(FONT_PX * s));
+  if (w >= dragMin && h < minThick) {
+    const thick = Math.min(bounds.h, minThick);
+    const cy = (y0 + y1) / 2;
+    y = Math.max(bounds.y, Math.min(bounds.y + bounds.h - thick, Math.round(cy - thick / 2)));
+    h = thick;
+  } else if (h >= dragMin && w < minThick) {
+    const thick = Math.min(bounds.w, minThick);
+    const cx = (x0 + x1) / 2;
+    x = Math.max(bounds.x, Math.min(bounds.x + bounds.w - thick, Math.round(cx - thick / 2)));
+    w = thick;
+  }
+  return { x, y, w, h };
 }
 
 /** Too small to keep (an accidental click with a drag tool). */

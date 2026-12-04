@@ -3,6 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { pretty as prettyKeys, step } from "./hotkey-record";
+import { primaryModLabel } from "./platform";
 
 type Action = "capture" | "text";
 type SettingsView = {
@@ -29,7 +30,25 @@ type SettingsView = {
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const errorEl = $("hotkey-error");
+const bannerEl = $("settings-error");
+const bannerTextEl = $("settings-error-text");
 const buttons = document.querySelectorAll<HTMLButtonElement>("button.hotkey");
+
+function showError(msg: string) {
+  errorEl.textContent = msg;
+  errorEl.hidden = !msg;
+}
+
+function showBanner(msg: string) {
+  bannerTextEl.textContent = msg;
+  bannerEl.hidden = !msg;
+}
+
+$("settings-error-close").addEventListener("click", () => showBanner(""));
+
+document.querySelectorAll<HTMLElement>("[data-mod]").forEach((k) => {
+  k.textContent = primaryModLabel();
+});
 
 const MAC = navigator.userAgent.includes("Mac");
 const WINDOWS = navigator.userAgent.includes("Windows");
@@ -165,11 +184,6 @@ tapSelect.addEventListener("change", async () => {
   }
 });
 
-function showError(msg: string) {
-  errorEl.textContent = msg;
-  errorEl.hidden = !msg;
-}
-
 async function refresh() {
   render(await invoke<SettingsView>("get_settings"));
 }
@@ -178,21 +192,64 @@ async function refresh() {
 // While recording, global hotkeys are paused so pressing the current combo doesn't
 // trigger a capture.
 
-let recording: { action: Action; button: HTMLButtonElement } | null = null;
+type Mod = "Ctrl" | "Alt" | "Shift" | "Super";
+const MOD_ORDER: Mod[] = ["Ctrl", "Alt", "Shift", "Super"];
+let recording: {
+  action: Action;
+  button: HTMLButtonElement;
+  peakMods: Set<Mod>;
+  sawPrintDown: boolean;
+  modsReleasedAt: number;
+} | null = null;
+
+const MODIFIER = /^(Control|Shift|Alt|Meta|OS|Super)(Left|Right)?$/;
+
+function currentMods(e: KeyboardEvent): Mod[] {
+  const m: Mod[] = [];
+  if (e.ctrlKey) m.push("Ctrl");
+  if (e.altKey) m.push("Alt");
+  if (e.shiftKey) m.push("Shift");
+  if (e.metaKey) m.push("Super");
+  return m;
+}
+
+function pruneReleasedMods() {
+  if (recording?.modsReleasedAt && performance.now() - recording.modsReleasedAt > 1000) {
+    recording.peakMods.clear();
+    recording.modsReleasedAt = 0;
+    recording.sawPrintDown = false;
+  }
+}
 
 async function startRecording(button: HTMLButtonElement) {
   if (recording) await stopRecording();
   showError("");
-  await invoke("pause_hotkeys", { paused: true });
-  recording = { action: button.dataset.action as Action, button };
+  showBanner("");
+  try {
+    await invoke("pause_hotkeys", { paused: true });
+  } catch (err) {
+    showError(String(err));
+    return;
+  }
+  recording = {
+    action: button.dataset.action as Action,
+    button,
+    peakMods: new Set(),
+    sawPrintDown: false,
+    modsReleasedAt: 0,
+  };
   button.classList.add("recording");
   button.textContent = "Press keys…";
 }
 
 async function stopRecording() {
+  if (!recording) return;
   recording = null;
-  await invoke("pause_hotkeys", { paused: false });
-  await refresh();
+  try {
+    await invoke("pause_hotkeys", { paused: false });
+  } finally {
+    await refresh().catch((err) => showBanner(String(err)));
+  }
 }
 
 async function commit(accel: string) {
@@ -212,11 +269,25 @@ window.addEventListener(
     if (!recording) return;
     e.preventDefault();
     e.stopPropagation();
-    if (e.code === "PrintScreen") return; // Windows only delivers PrtSc on keyup
+    const cur = currentMods(e);
+    pruneReleasedMods();
+    if (e.code === "PrintScreen") {
+      recording.sawPrintDown = true;
+      cur.forEach((m) => recording!.peakMods.add(m));
+      recording.modsReleasedAt = 0;
+      return; // Windows only delivers PrtSc on keyup
+    }
+    if (MODIFIER.test(e.code)) {
+      if (recording.modsReleasedAt) {
+        recording.peakMods.clear();
+        recording.modsReleasedAt = 0;
+      }
+      cur.forEach((m) => recording!.peakMods.add(m));
+    }
     const s = step(e, MAC);
     if (s.kind === "cancel") return void stopRecording();
     if (s.kind === "wait") return void (recording.button.textContent = s.text);
-    commit(s.accel);
+    void commit(s.accel);
   },
   true,
 );
@@ -224,39 +295,94 @@ window.addEventListener(
 window.addEventListener(
   "keyup",
   (e) => {
-    if (recording && e.code === "PrintScreen") {
+    if (!recording) return;
+    if (MODIFIER.test(e.code)) {
       e.preventDefault();
-      const s = step(e, MAC);
-      if (s.kind === "commit") commit(s.accel);
+      if (currentMods(e).length === 0 && recording.peakMods.size > 0) {
+        recording.modsReleasedAt = performance.now();
+      }
+      return;
+    }
+    if (e.code === "PrintScreen") {
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = currentMods(e);
+      const keepPeak =
+        recording.sawPrintDown ||
+        cur.length > 0 ||
+        (recording.modsReleasedAt > 0 && performance.now() - recording.modsReleasedAt <= 1000);
+      const used = keepPeak
+        ? MOD_ORDER.filter((m) => cur.includes(m) || recording!.peakMods.has(m))
+        : cur;
+      const synth = {
+        code: e.code,
+        key: e.key,
+        ctrlKey: used.includes("Ctrl"),
+        altKey: used.includes("Alt"),
+        shiftKey: used.includes("Shift"),
+        metaKey: used.includes("Super"),
+      };
+      const s = step(synth, MAC);
+      if (s.kind === "commit") void commit(s.accel);
     }
   },
   true,
 );
 
 window.addEventListener("blur", () => {
-  if (recording) stopRecording();
+  if (recording) void stopRecording();
+});
+
+window.addEventListener("pagehide", () => {
+  if (recording) {
+    recording = null;
+    void invoke("pause_hotkeys", { paused: false }).catch(() => {});
+  }
 });
 
 buttons.forEach((b) => b.addEventListener("click", () => startRecording(b)));
 
 $("reset-hotkeys").addEventListener("click", async () => {
   showError("");
-  render(await invoke<SettingsView>("reset_hotkeys"));
+  showBanner("");
+  try {
+    render(await invoke<SettingsView>("reset_hotkeys"));
+  } catch (err) {
+    showError(String(err));
+  }
 });
 
 // ---------------------------------------------------------------- saving & general
 
-$("open-dir").addEventListener("click", () => invoke("open_save_dir"));
-$("change-dir").addEventListener("click", async () => render(await invoke<SettingsView>("pick_save_dir")));
-$("reset-dir").addEventListener("click", async () => render(await invoke<SettingsView>("reset_save_dir")));
+$("open-dir").addEventListener("click", () => {
+  showBanner("");
+  void invoke("open_save_dir").catch((err) => showBanner(String(err)));
+});
+$("change-dir").addEventListener("click", async () => {
+  showBanner("");
+  try {
+    render(await invoke<SettingsView>("pick_save_dir"));
+  } catch (err) {
+    showBanner(String(err));
+  }
+});
+$("reset-dir").addEventListener("click", async () => {
+  showBanner("");
+  try {
+    render(await invoke<SettingsView>("reset_save_dir"));
+  } catch (err) {
+    showBanner(String(err));
+  }
+});
 
 $<HTMLInputElement>("autostart").addEventListener("change", async (e) => {
+  showBanner("");
   const enabled = (e.target as HTMLInputElement).checked;
   try {
     render(await invoke<SettingsView>("set_autostart", { enabled }));
   } catch (err) {
     $<HTMLInputElement>("autostart").checked = current.autostart;
-    showError(String(err));
+    showBanner(String(err));
   }
 });
 
@@ -264,9 +390,13 @@ $<HTMLInputElement>("autostart").addEventListener("change", async (e) => {
 const pinning = $<HTMLInputElement>("pinning");
 invoke<boolean>("get_pinning").then((on) => (pinning.checked = on), () => {});
 listen<boolean>("pinning:changed", (e) => (pinning.checked = e.payload));
-pinning.addEventListener("change", () => invoke("set_pinning", { enabled: pinning.checked }).catch((err) => showError(String(err))));
+pinning.addEventListener("change", () => {
+  showBanner("");
+  void invoke("set_pinning", { enabled: pinning.checked }).catch((err) => showBanner(String(err)));
+});
 
 $<HTMLSelectElement>("history-days").addEventListener("change", async (e) => {
+  showBanner("");
   const select = e.target as HTMLSelectElement;
   const days = Number(select.value);
   const shorter = days !== 0 && (current.historyDays === 0 || days < current.historyDays);
@@ -279,18 +409,22 @@ $<HTMLSelectElement>("history-days").addEventListener("change", async (e) => {
     render(await invoke<SettingsView>("set_history_days", { days }));
   } catch (err) {
     select.value = String(current.historyDays);
-    showError(String(err));
+    showBanner(String(err));
   }
 });
-$("open-history").addEventListener("click", () => invoke("open_history_window"));
+$("open-history").addEventListener("click", () => {
+  showBanner("");
+  void invoke("open_history_window").catch((err) => showBanner(String(err)));
+});
 
 async function setAi(key?: string) {
+  showBanner("");
   const provider = $<HTMLSelectElement>("ai-provider").value;
   try {
     render(await invoke<SettingsView>("set_ai", { provider, key }));
     $<HTMLInputElement>("ai-key").value = "";
   } catch (err) {
-    showError(String(err));
+    showBanner(String(err));
   }
 }
 $("ai-provider").addEventListener("change", () => setAi());
@@ -348,6 +482,8 @@ applyTheme(readTheme());
 const navButtons = document.querySelectorAll<HTMLButtonElement>("nav [data-page]");
 function showPage(name: string) {
   if (!document.querySelector(`section[data-page="${name}"]`)) name = "shortcuts";
+  showBanner("");
+  showError("");
   document.querySelectorAll<HTMLElement>("section.page").forEach((s) => (s.hidden = s.dataset.page !== name));
   navButtons.forEach((b) => (b.dataset.page === name ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
 }
@@ -355,18 +491,31 @@ navButtons.forEach((b) => b.addEventListener("click", () => showPage(b.dataset.p
 // Always opens on the first page, like a fresh start (owner's call: no "where you left off").
 showPage("shortcuts");
 
-refresh();
+void refresh().catch((err) => showBanner(String(err)));
 // Back from Windows' keyboard settings: the Snipping Tool warning may be gone now.
-window.addEventListener("focus", () => !recording && refresh());
-$("use-prtsc").addEventListener("click", async () => render(await invoke<SettingsView>("use_prtsc_alone")));
-$("open-prtsc-setting").addEventListener("click", () => invoke("open_prtsc_setting"));
+window.addEventListener("focus", () => !recording && void refresh().catch((err) => showBanner(String(err))));
+$("use-prtsc").addEventListener("click", async () => {
+  showBanner("");
+  try {
+    render(await invoke<SettingsView>("use_prtsc_alone"));
+  } catch (err) {
+    showBanner(String(err));
+  }
+});
+$("open-prtsc-setting").addEventListener("click", () => {
+  showBanner("");
+  void invoke("open_prtsc_setting").catch((err) => showBanner(String(err)));
+});
 // Wayland binds hotkeys in the background (the desktop may ask first); show the result.
-listen("hotkeys:changed", refresh);
+listen("hotkeys:changed", () => void refresh().catch((err) => showBanner(String(err))));
 
 // ---------------------------------------------------------------- updates
 getVersion().then((v) => ($("version").textContent = `Version ${v}`));
 
-$("open-logs").addEventListener("click", () => invoke("open_logs").catch((e) => (updateStatus.textContent = String(e))));
+$("open-logs").addEventListener("click", () => {
+  showBanner("");
+  void invoke("open_logs").catch((err) => showBanner(String(err)));
+});
 
 const updateBtn = $<HTMLButtonElement>("update-btn");
 const updateLabel = updateBtn.querySelector<HTMLElement>(".upd-label")!;

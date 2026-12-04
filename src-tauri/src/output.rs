@@ -44,12 +44,29 @@ pub fn copy_text(text: &str) -> Result<(), String> {
     with_clipboard(|c| c.set_text(text))
 }
 
-fn save_png(path: &PathBuf, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
+pub struct Finished {
+    pub path: Option<String>,
+    pub png: Option<Vec<u8>>,
+}
+
+pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder;
+    let expected = crate::rgba_byte_len(width, height)?;
+    if rgba.len() != expected {
+        return Err("image size does not match".into());
+    }
+    let mut png = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut png)
+        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| format!("Could not encode PNG: {e}"))?;
+    Ok(png)
+}
+
+fn save_png_bytes(path: &PathBuf, png: &[u8]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    image::save_buffer(path, rgba, width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|e| format!("Could not save: {e}"))
+    std::fs::write(path, png).map_err(|e| format!("Could not save: {e}"))
 }
 
 fn file_name() -> String {
@@ -77,14 +94,14 @@ pub fn notify(app: &AppHandle, title: &str, body: &str) {
 }
 
 /// action: "copy" (clipboard only) | "save" / "saveas" (save, and copy too: one click does both)
-/// | "both" (older name for save). Returns the saved path, if any.
+/// | "both" (older name for save). Returns the saved path and encoded PNG bytes, if saved.
 pub fn finish(
     app: &AppHandle,
     action: &str,
     rgba: &[u8],
     width: u32,
     height: u32,
-) -> Result<Option<String>, String> {
+) -> Result<Finished, String> {
     // Save as copies only once a file was picked, so a cancelled dialog changes nothing.
     if matches!(action, "copy" | "save" | "both") {
         copy_image(rgba, width, height)?;
@@ -102,7 +119,7 @@ pub fn finish(
                 .blocking_save_file();
             match picked.and_then(|p| p.into_path().ok()) {
                 Some(p) => Some(p),
-                None => return Ok(None), // cancelled
+                None => return Ok(Finished { path: None, png: None }), // cancelled
             }
         }
         _ => None,
@@ -111,9 +128,11 @@ pub fn finish(
         if action == "saveas" {
             copy_image(rgba, width, height)?;
         }
-        save_png(p, rgba, width, height)?;
+        let png = encode_png(rgba, width, height)?;
+        save_png_bytes(p, &png)?;
         let what = "Saved and copied";
         notify(app, what, &p.display().to_string());
+        return Ok(Finished { path: Some(p.display().to_string()), png: Some(png) });
     }
-    Ok(path.map(|p| p.display().to_string()))
+    Ok(Finished { path: None, png: None })
 }

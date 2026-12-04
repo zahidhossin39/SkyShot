@@ -42,13 +42,27 @@ pub fn open_settings(app: &AppHandle) {
         let _ = w.set_focus();
         return;
     }
-    let _ = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
+    if let Ok(win) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
         .title("Sky Shot Settings")
         .inner_size(820.0, 600.0)
         .resizable(false)
         .maximizable(false)
         .center()
-        .build();
+        .build()
+    {
+        let handle = app.clone();
+        win.on_window_event(move |event| {
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed)
+                && unpause_if_paused(&handle.state::<AppState>().hotkeys_paused)
+            {
+                hotkeys::register_all(&handle);
+            }
+        });
+    }
+}
+
+fn unpause_if_paused(paused: &std::sync::atomic::AtomicBool) -> bool {
+    paused.swap(false, Ordering::SeqCst)
 }
 
 pub fn open_history(app: &AppHandle) {
@@ -67,13 +81,24 @@ pub fn open_history(app: &AppHandle) {
 }
 
 /// Add a finished capture to history in the background (it runs OCR), and to the shelf if pinning is on.
-fn remember(app: &AppHandle, rgba: Vec<u8>, width: u32, height: u32) {
+/// Reuses `png` if already encoded when saving to disk so full-res PNG encoding runs only once.
+fn remember(app: &AppHandle, rgba: Vec<u8>, width: u32, height: u32, png: Option<Vec<u8>>) {
     let app = app.clone();
     std::thread::spawn(move || {
+        let png = match png {
+            Some(bytes) => bytes,
+            None => match output::encode_png(&rgba, width, height) {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    crate::log!("[remember] png encode failed: {e}");
+                    return;
+                }
+            },
+        };
         if shelf::pinning(&app) {
-            shelf::add(&app, rgba.clone(), width, height);
+            shelf::add(&app, &rgba, width, height, &png);
         }
-        if let Err(e) = history::add(&app, rgba, width, height) {
+        if let Err(e) = history::add(&app, &rgba, width, height, &png) {
             crate::log!("[history] save failed: {e}");
             return;
         }
@@ -296,16 +321,20 @@ async fn finish(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
     crate::log!("[finish] {action} {w}x{h}, {} ms after hotkey", capture::since_hotkey(&app));
     capture::close(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let result = output::finish(&app, &action, &rgba, w, h);
-        match &result {
+        let done = output::finish(&app, &action, &rgba, w, h);
+        match done {
             Err(e) => {
                 crate::log!("[finish] {action} failed: {e}");
-                output::notify(&app, "Something went wrong", e)
+                output::notify(&app, "Something went wrong", &e);
+                Err(e)
             }
-            Ok(None) if action == "saveas" => {} // Save-as cancelled: nothing was finished
-            Ok(_) => remember(&app, rgba, w, h),
+            Ok(d) => {
+                if d.path.is_some() || action != "saveas" {
+                    remember(&app, rgba, w, h, d.png);
+                }
+                Ok(d.path)
+            }
         }
-        result
     })
     .await
     .map_err(|e| e.to_string())?
@@ -374,7 +403,7 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
                     Ok(()) => output::notify(&app, "Long screenshot copied", &format!("{iw} × {ih}. Also saved to History.")),
                     Err(e) => output::notify(&app, "Something went wrong", &e),
                 }
-                remember(&app, img.into_raw(), iw, ih);
+                remember(&app, img.into_raw(), iw, ih, None);
             }
             Err(e) => output::notify(&app, "Scrolling capture failed", &e),
         }
@@ -1007,6 +1036,7 @@ pub fn run() {
             app.manage(AppState {
                 settings: Mutex::new(s),
                 frames: Mutex::new(Default::default()),
+                windows: Mutex::new(Default::default()),
                 shelf: Mutex::new(Vec::new()),
                 pin_item: Mutex::new(None),
                 session: Mutex::new(None),
@@ -1152,5 +1182,23 @@ mod security_tests {
             allowed_frame_origin(Some("https://evil.example")),
             if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" }
         );
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::unpause_if_paused;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn settings_close_unpauses_only_when_paused() {
+        let paused = AtomicBool::new(false);
+        assert!(!unpause_if_paused(&paused));
+        assert!(!paused.load(Ordering::SeqCst));
+
+        paused.store(true, Ordering::SeqCst);
+        assert!(unpause_if_paused(&paused));
+        assert!(!paused.load(Ordering::SeqCst));
+        assert!(!unpause_if_paused(&paused));
     }
 }

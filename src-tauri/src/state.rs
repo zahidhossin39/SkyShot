@@ -23,6 +23,8 @@ pub struct AppState {
     pub settings: Mutex<Settings>,
     /// Overlay window label -> frame not yet sent to it.
     pub frames: Mutex<HashMap<String, Frame>>,
+    /// Overlay window label -> window rects for snap-to-window (also served via `overlay_pending`).
+    pub windows: Mutex<HashMap<String, Vec<[i32; 4]>>>,
     /// Shots on the shelf, newest first (pixels are files, see shelf.rs).
     pub shelf: Mutex<Vec<crate::shelf::Item>>,
     /// The tray's "Pin shots to shelf" tick.

@@ -9,12 +9,15 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::PathBuf,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
 };
 use tauri::{AppHandle, Manager};
 
-#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Entry {
     pub id: String,
     /// Unix time, ms.
@@ -27,6 +30,11 @@ pub struct Entry {
 
 /// Index read-modify-write must not interleave (saves run on background threads).
 static INDEX: Mutex<()> = Mutex::new(());
+
+fn next_id(now: chrono::DateTime<chrono::Local>) -> String {
+    static NEXT_SEQ: AtomicU64 = AtomicU64::new(0);
+    format!("{}-{}", now.format("%Y%m%d-%H%M%S-%3f"), NEXT_SEQ.fetch_add(1, Ordering::Relaxed))
+}
 
 pub fn dir(app: &AppHandle) -> PathBuf {
     app.path().app_data_dir().expect("no app data dir").join("history")
@@ -72,20 +80,20 @@ fn remove_files(app: &AppHandle, id: &str) {
 }
 
 /// Save one capture. Runs OCR, so call it off the UI path.
-pub fn add(app: &AppHandle, rgba: Vec<u8>, width: u32, height: u32) -> Result<(), String> {
+pub fn add(app: &AppHandle, rgba: &[u8], width: u32, height: u32, png: &[u8]) -> Result<(), String> {
     let t = std::time::Instant::now();
     let now = chrono::Local::now();
-    let id = now.format("%Y%m%d-%H%M%S-%3f").to_string();
+    let id = next_id(now);
     let d = dir(app);
     fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-    let img = image::RgbaImage::from_raw(width, height, rgba).ok_or("bad image size")?;
-    img.save(d.join(format!("{id}.png"))).map_err(|e| e.to_string())?;
+    let img = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(width, height, rgba).ok_or("bad image size")?;
+    fs::write(d.join(format!("{id}.png")), png).map_err(|e| e.to_string())?;
     // Fit in 480x320 for the grid (2x its CSS size, so it stays sharp at 200% scaling).
     let k = (480.0 / width as f32).min(320.0 / height as f32).min(1.0);
     image::imageops::thumbnail(&img, ((width as f32 * k) as u32).max(1), ((height as f32 * k) as u32).max(1))
         .save(d.join(format!("{id}.thumb.png")))
         .map_err(|e| e.to_string())?;
-    let text = ocr::recognize(img.as_raw(), width, height).map(|o| o.text).unwrap_or_default();
+    let text = ocr::recognize(rgba, width, height).map(|o| o.text).unwrap_or_default();
 
     let _lock = INDEX.lock().unwrap();
     let mut entries = load(app);
@@ -184,8 +192,31 @@ mod tests {
     #[test]
     fn ids_cannot_escape_the_folder() {
         assert!(valid_id("20261029-143005-123"));
+        assert!(valid_id("20261029-143005-123-0"));
         for bad in ["", "..\\settings", "../x", "a/b", "C:x", "a.png"] {
             assert!(!valid_id(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn next_id_is_unique_within_same_millisecond() {
+        let now = chrono::Local::now();
+        let a = next_id(now);
+        let b = next_id(now);
+        assert_ne!(a, b);
+        assert!(valid_id(&a));
+        assert!(image_name_ok(&format!("{a}.png")));
+        assert!(image_name_ok(&format!("{b}.thumb.png")));
+    }
+
+    #[test]
+    fn entry_deserializes_with_defaults_for_missing_fields() {
+        let partial = r#"[{"id":"20261201-010203-004","created":1700000000000}]"#;
+        let parsed: Vec<Entry> = serde_json::from_str(partial).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "20261201-010203-004");
+        assert_eq!(parsed[0].width, 0);
+        assert_eq!(parsed[0].text, "");
+        assert!(!parsed[0].starred);
     }
 }

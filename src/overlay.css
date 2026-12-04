@@ -83,13 +83,16 @@ body.leaving > *:not(#view) {
   top: 20px;
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
   padding: 8px 16px;
   border-radius: 999px;
   background: var(--bar-raised);
   color: var(--bar-fg);
   box-shadow: var(--shadow);
   pointer-events: none;
-  white-space: nowrap;
+  text-align: center;
+  line-height: 1.5;
 }
 
 #hint kbd,
@@ -122,7 +125,7 @@ body.leaving > *:not(#view) {
 
 #loupe {
   position: fixed;
-  width: 120px;
+  width: 165px;
   border-radius: 12px;
   overflow: hidden;
   background: var(--bar-bg);
@@ -133,27 +136,29 @@ body.leaving > *:not(#view) {
 #loupe-canvas {
   position: static;
   display: block;
-  width: 120px;
-  height: 120px;
+  width: 165px;
+  height: 165px;
 }
 
 #loupe-info {
   display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
   justify-content: space-between;
-  padding: 4px 7px;
+  gap: 2px 6px;
+  padding: 5px 8px;
   color: var(--bar-fg);
-  font: 11px/1.3 "Cascadia Mono", Consolas, monospace;
+  font: 10.5px/1.35 "Cascadia Mono", Consolas, monospace;
   font-variant-numeric: tabular-nums;
+}
+
+#loupe-hex {
+  white-space: nowrap;
 }
 
 #loupe-pos {
   color: var(--bar-muted);
-}
-
-/* RGB/HSL/OKLCH are longer than the loupe is wide: the position drops to its own line. */
-#loupe-info {
-  flex-wrap: wrap;
-  column-gap: 6px;
+  white-space: nowrap;
 }
 
 #swatches {
@@ -161,11 +166,15 @@ body.leaving > *:not(#view) {
   bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  gap: 8px;
   padding: 6px 10px;
-  border-radius: 999px;
+  border-radius: 20px;
   background: var(--bar-raised);
   color: var(--bar-fg);
   box-shadow: var(--shadow);
@@ -184,6 +193,7 @@ body.leaving > *:not(#view) {
 }
 
 #swatches .sw-list button {
+  min-width: 0;
   width: 22px;
   height: 22px;
   padding: 0;
@@ -194,7 +204,9 @@ body.leaving > *:not(#view) {
 }
 
 #swatches .sw-fmt {
-  padding: 3px 8px;
+  min-width: 0;
+  height: auto;
+  padding: 4px 8px;
   border: 0;
   border-radius: var(--md-sys-shape-corner-extra-small);
   background: var(--md-surface-highest);
@@ -211,15 +223,39 @@ body.leaving > *:not(#view) {
   color: #fca5a5;
 }
 
+#swatches .sw-toast {
+  padding: 2px 8px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-secondary-container);
+  color: var(--md-on-secondary-container);
+  font-weight: 600;
+}
+
+#swatches .sw-close {
+  min-width: 24px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+#swatches .sw-close svg {
+  width: 14px;
+  height: 14px;
+}
+
 /* ---------------------------------------------------------------- toolbar */
 
 #toolbar,
 #smartbar {
   position: fixed;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 6px;
+  justify-content: center;
+  gap: 4px;
+  padding: 5px;
   border-radius: 16px;
   background: var(--bar-bg);
   box-shadow: var(--shadow);
@@ -251,8 +287,18 @@ body.leaving > *:not(#view) {
 }
 
 #toolbar .group + .group {
-  padding-left: 6px;
+  padding-left: 4px;
   border-left: 1px solid var(--bar-line);
+}
+
+#toolbar button {
+  min-width: 31px;
+  height: 32px;
+  padding: 0 6px;
+}
+
+#toolbar button.label {
+  padding: 0 11px;
 }
 
 button {
@@ -383,7 +429,8 @@ button svg .faint {
 
 #textpanel {
   position: fixed;
-  width: 400px;
+  width: min(420px, calc(100vw - 16px));
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -395,26 +442,38 @@ button svg .faint {
   animation: rise 200ms var(--ease-out);
 }
 
-.panel-head,
-.panel-foot {
+.panel-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-
-.panel-head {
   padding-left: 4px;
 }
 
 .panel-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
 }
 
 /* Smart actions: links, emails, phones found in the text. */
 #text-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
+  flex: 1 1 0;
   min-width: 0;
+}
+
+#text-actions:has(> :nth-child(2)) {
+  flex-basis: 100%;
+}
+
+#text-ai,
+#text-copy {
+  flex: none;
+  white-space: nowrap;
 }
 
 button.chip {

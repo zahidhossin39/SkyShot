@@ -45,6 +45,11 @@
     </aside>
 
     <main>
+      <div class="error-banner" id="settings-error" role="alert" hidden>
+        <span id="settings-error-text"></span>
+        <button type="button" class="banner-close" id="settings-error-close" aria-label="Dismiss error">×</button>
+      </div>
+
       <!-- ---------------------------------------------------------- shortcuts -->
       <section class="page" data-page="shortcuts">
         <header>
@@ -92,14 +97,18 @@
         <dl class="keys">
           <div><dt><kbd>I</kbd> <kbd>Z</kbd></dt><dd>Colour picker, zoom</dd></div>
           <div><dt><kbd>V</kbd></dt><dd>Select, move, edit marks</dd></div>
+          <div><dt><kbd>D</kbd> <kbd>[</kbd> <kbd>]</kbd></dt><dd>Draw pen, thickness</dd></div>
           <div><dt><kbd>A</kbd> <kbd>O</kbd> <kbd>H</kbd></dt><dd>Arrow, box, highlighter</dd></div>
           <div><dt><kbd>W</kbd> <kbd>N</kbd></dt><dd>Text note, numbered steps</dd></div>
+          <div><dt><kbd>C</kbd></dt><dd>Cycle colour, or copy under zoom</dd></div>
           <div><dt><kbd>B</kbd> <kbd>P</kbd> <kbd>R</kbd></dt><dd>Blur, pixelate, black box</dd></div>
           <div><dt><kbd>S</kbd></dt><dd>Smart redact</dd></div>
           <div><dt><kbd>T</kbd></dt><dd>Read the text</dd></div>
+          <div><dt><kbd data-mod>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd></div>
           <div><dt><kbd>F</kbd></dt><dd>Pinning on/off: shots also go on the shelf</dd></div>
           <div><dt><kbd>L</kbd></dt><dd>Scrolling capture</dd></div>
-          <div><dt><kbd>Enter</kbd></dt><dd>Copy and save</dd></div>
+          <div><dt><kbd>Enter</kbd></dt><dd>Save and copy</dd></div>
+          <div><dt><kbd data-mod>Ctrl</kbd> <kbd>S</kbd></dt><dd>Save as… (and copy)</dd></div>
         </dl>
       </section>
 
@@ -107,7 +116,7 @@
       <section class="page" data-page="saving" hidden>
         <header>
           <h1>Saving</h1>
-          <p>Where Save and Copy &amp; save put your PNG files.</p>
+          <p>Where Save and Save as put your PNG files.</p>
         </header>
         <div class="group">
           <div class="row">

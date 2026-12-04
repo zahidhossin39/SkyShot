@@ -1,7 +1,7 @@
 // Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { avgLuma, DARK_LUMA, isTiny, moved, noteAt, noteBox, type Note } from "./annotate.ts";
+import { avgLuma, clearDarkCache, DARK_LUMA, isTiny, markRect, moved, noteAt, noteBox, type Note } from "./annotate.ts";
 
 // Text width = 10px per character, enough to test text boxes without a real canvas.
 const c = { font: "", measureText: (t: string) => ({ width: t.length * 10 }) } as unknown as CanvasRenderingContext2D;
@@ -50,4 +50,27 @@ test("highlighter: dark-mode backgrounds count as dark, white pages as light", (
   assert.ok(avgLuma(fill(0x1e, 0x1e, 0x1e)) < DARK_LUMA); // VS Code dark
   assert.ok(avgLuma(fill(255, 255, 255)) >= DARK_LUMA);
   assert.ok(avgLuma(fill(0xf3, 0xf4, 0xf6)) >= DARK_LUMA); // light grey UI
+  clearDarkCache();
+});
+
+test("single-axis highlighter drags expand to a usable band without breaking accidental-click drops", () => {
+  const bounds = { x: 10, y: 20, w: 400, h: 300 };
+  const horiz = markRect({ x: 50, y: 100 }, { x: 200, y: 100 }, bounds, 1);
+  assert.equal(horiz.x, 50);
+  assert.equal(horiz.w, 150);
+  assert.equal(horiz.h, 18);
+  assert.equal(isTiny({ kind: "mark", color: red, r: horiz }, 1), false);
+
+  const vert = markRect({ x: 120, y: 40 }, { x: 120, y: 180 }, bounds, 1);
+  assert.equal(vert.y, 40);
+  assert.equal(vert.h, 140);
+  assert.equal(vert.w, 18);
+  assert.equal(isTiny({ kind: "mark", color: red, r: vert }, 1), false);
+
+  const edge = markRect({ x: 50, y: 21 }, { x: 180, y: 21 }, bounds, 1);
+  assert.equal(edge.y, bounds.y);
+  assert.equal(edge.h, 18);
+
+  const click = markRect({ x: 100, y: 100 }, { x: 102, y: 100 }, bounds, 1);
+  assert.equal(isTiny({ kind: "mark", color: red, r: click }, 1), true);
 });

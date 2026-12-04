@@ -115,13 +115,68 @@ fn parse_gemini(status: u16, body: &str) -> Result<String, String> {
 
 // ---------------------------------------------------------------- shared
 
+const AI_HTTP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+const MAX_AI_DIM: u32 = 2560;
+const MAX_AI_PNG_BYTES: usize = 3_500_000;
+
+/// Cap dimensions and PNG byte size so huge 4K/scrolling captures stay within AI API limits.
+fn prepare_png(rgba: &[u8], width: u32, height: u32) -> Result<(Vec<u8>, u32, u32), String> {
+    prepare_png_with(rgba, width, height, MAX_AI_DIM, MAX_AI_PNG_BYTES)
+}
+
+fn prepare_png_with(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    max_dim: u32,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let expected = crate::rgba_byte_len(width, height)?;
+    if rgba.len() != expected {
+        return Err("image size does not match".into());
+    }
+    let mut owned: Option<image::RgbaImage> = None;
+    let (mut cur_w, mut cur_h) = (width, height);
+    if cur_w > max_dim || cur_h > max_dim {
+        let scale = max_dim as f64 / cur_w.max(cur_h) as f64;
+        cur_w = ((cur_w as f64 * scale).round() as u32).max(1);
+        cur_h = ((cur_h as f64 * scale).round() as u32).max(1);
+        let src = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(width, height, rgba)
+            .ok_or("bad image size")?;
+        owned = Some(image::imageops::resize(&src, cur_w, cur_h, image::imageops::FilterType::Lanczos3));
+    }
+
+    let mut png = match &owned {
+        Some(img) => crate::output::encode_png(img.as_raw(), cur_w, cur_h)?,
+        None => crate::output::encode_png(rgba, cur_w, cur_h)?,
+    };
+
+    while png.len() > max_bytes && cur_w.max(cur_h) > 256 {
+        let nw = ((cur_w as f64 * 0.75).round() as u32).max(1);
+        let nh = ((cur_h as f64 * 0.75).round() as u32).max(1);
+        if nw == cur_w && nh == cur_h {
+            break;
+        }
+        let resized = match &owned {
+            Some(img) => image::imageops::resize(img, nw, nh, image::imageops::FilterType::Lanczos3),
+            None => {
+                let src = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(cur_w, cur_h, rgba)
+                    .ok_or("bad image size")?;
+                image::imageops::resize(&src, nw, nh, image::imageops::FilterType::Lanczos3)
+            }
+        };
+        cur_w = nw;
+        cur_h = nh;
+        png = crate::output::encode_png(resized.as_raw(), cur_w, cur_h)?;
+        owned = Some(resized);
+    }
+
+    Ok((png, cur_w, cur_h))
+}
+
 /// Returns the transcription, or a message fit to show the user.
 pub fn reread(provider: &str, key: &str, rgba: &[u8], width: u32, height: u32) -> Result<String, String> {
-    use image::ImageEncoder;
-    let mut png = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut png)
-        .write_image(rgba, width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|e| e.to_string())?;
+    let (png, sw, sh) = prepare_png(rgba, width, height)?;
     let b64 = base64(&png)?;
     let t = std::time::Instant::now();
     let result = match provider {
@@ -136,7 +191,12 @@ pub fn reread(provider: &str, key: &str, rgba: &[u8], width: u32, height: u32) -
             post(url, &[&headers[..], &auth[..]].concat(), &body.to_string()).and_then(|(s, b)| parse_claude(s, &b))
         }
     };
-    crate::log!("[ai] {provider} {width}x{height}: {} ms, ok={}", t.elapsed().as_millis(), result.is_ok());
+    crate::log!(
+        "[ai] {provider} {width}x{height} (sent {sw}x{sh}, {} KB): {} ms, ok={}",
+        png.len() / 1024,
+        t.elapsed().as_millis(),
+        result.is_ok()
+    );
     result
 }
 
@@ -147,9 +207,22 @@ fn base64(bytes: &[u8]) -> Result<String, String> {
     Ok(CryptographicBuffer::EncodeToBase64String(&buf).map_err(|e| e.message().to_string())?.to_string())
 }
 
-/// HTTPS POST of a JSON body through Windows' own HTTP client (no extra crate).
+/// HTTPS POST of a JSON body through Windows' own HTTP client (no extra crate), bounded by `AI_HTTP_TIMEOUT`.
 #[cfg(windows)]
 fn post(url: &str, headers: &[(&str, &str)], body: &str) -> Result<(u16, String), String> {
+    let url = url.to_string();
+    let headers: Vec<(String, String)> = headers.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect();
+    let body = body.to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(post_winrt(&url, &headers, &body));
+    });
+    rx.recv_timeout(AI_HTTP_TIMEOUT)
+        .map_err(|_| "Couldn't reach the AI service: request timed out.".to_string())?
+}
+
+#[cfg(windows)]
+fn post_winrt(url: &str, headers: &[(String, String)], body: &str) -> Result<(u16, String), String> {
     use windows::{
         core::HSTRING,
         Foundation::Uri,
@@ -163,7 +236,7 @@ fn post(url: &str, headers: &[(&str, &str)], body: &str) -> Result<(u16, String)
         .map_err(net)?;
     let h = msg.Headers().map_err(net)?;
     for (k, v) in headers {
-        h.TryAppendWithoutValidation(&HSTRING::from(*k), &HSTRING::from(*v)).map_err(net)?;
+        h.TryAppendWithoutValidation(&HSTRING::from(k.as_str()), &HSTRING::from(v.as_str())).map_err(net)?;
     }
     let content = HttpStringContent::CreateFromStringWithEncodingAndMediaType(
         &HSTRING::from(body),
@@ -227,7 +300,11 @@ fn base64(bytes: &[u8]) -> Result<String, String> {
 
 #[cfg(not(windows))]
 fn post(url: &str, headers: &[(&str, &str)], body: &str) -> Result<(u16, String), String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(AI_HTTP_TIMEOUT))
+        .build()
+        .into();
     let mut req = agent.post(url).header("content-type", "application/json");
     for (k, v) in headers {
         req = req.header(*k, *v);
@@ -304,9 +381,8 @@ mod tests {
         assert!(parse_gemini(429, limited).unwrap_err().contains("rate limit"));
     }
 
-    /// Real network round trip with a fake key: proves the Windows HTTP client reaches both APIs
+    /// Real network round trip with a fake key: proves the HTTP client reaches both APIs
     /// and that their real "bad key" replies parse. Set AI_NET_TEST=1 to run.
-    #[cfg(windows)]
     #[test]
     fn real_https_with_fake_key() {
         if std::env::var("AI_NET_TEST").is_err() { return; }
@@ -327,6 +403,32 @@ mod tests {
         assert_eq!(key("test-provider").as_deref(), Some("k2"));
         remove_key("test-provider");
         assert_eq!(key("test-provider"), None);
+    }
+
+    #[test]
+    fn prepare_png_leaves_normal_size_alone_and_caps_oversized() {
+        let small = vec![128u8; 100 * 50 * 4];
+        let (png, sw, sh) = prepare_png_with(&small, 100, 50, 2560, 3_500_000).unwrap();
+        assert_eq!((sw, sh), (100, 50));
+        assert!(!png.is_empty());
+
+        let wide = vec![200u8; 4000 * 200 * 4];
+        let (_, ww, wh) = prepare_png_with(&wide, 4000, 200, 2560, 3_500_000).unwrap();
+        assert_eq!((ww, wh), (2560, 128));
+
+        // High-entropy pseudo-random pixels don't compress well, forcing byte-cap shrink.
+        let mut noisy = vec![0u8; 600 * 600 * 4];
+        let mut s: u32 = 0x1234_5678;
+        for chunk in noisy.as_chunks_mut::<4>().0 {
+            s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+            chunk[0] = (s >> 24) as u8;
+            chunk[1] = (s >> 16) as u8;
+            chunk[2] = (s >> 8) as u8;
+            chunk[3] = 255;
+        }
+        let (npng, nw, nh) = prepare_png_with(&noisy, 600, 600, 2560, 400_000).unwrap();
+        assert!(npng.len() <= 400_000, "png len {} exceeded byte cap", npng.len());
+        assert!(nw < 600 && nh < 600);
     }
 
     #[test]

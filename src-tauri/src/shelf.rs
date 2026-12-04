@@ -87,11 +87,11 @@ pub fn thumb_size(w: u32, h: u32) -> (u32, u32) {
     (((w * scale).round() as u32).max(1), ((h * scale).round() as u32).max(1))
 }
 
-fn write_files(app: &AppHandle, id: &str, rgba: &[u8], w: u32, h: u32) -> Result<(), String> {
+fn write_files(app: &AppHandle, id: &str, rgba: &[u8], w: u32, h: u32, png: &[u8]) -> Result<(), String> {
     let dir = dir(app);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let img = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w, h, rgba).ok_or("bad image size")?;
-    img.save(dir.join(format!("{id}.png"))).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join(format!("{id}.png")), png).map_err(|e| e.to_string())?;
     let (tw, th) = thumb_size(w, h);
     image::imageops::resize(&img, tw, th, image::imageops::FilterType::Triangle)
         .save(dir.join(format!("{id}.thumb.png")))
@@ -99,9 +99,9 @@ fn write_files(app: &AppHandle, id: &str, rgba: &[u8], w: u32, h: u32) -> Result
 }
 
 /// Add a finished shot to the shelf (call from a background thread: it writes PNGs).
-pub fn add(app: &AppHandle, rgba: Vec<u8>, w: u32, h: u32) {
+pub fn add(app: &AppHandle, rgba: &[u8], w: u32, h: u32, png: &[u8]) {
     let id = next_id();
-    if let Err(e) = write_files(app, &id, &rgba, w, h) {
+    if let Err(e) = write_files(app, &id, rgba, w, h, png) {
         crate::log!("[shelf] could not store shot: {e}");
         return;
     }
