@@ -300,3 +300,10 @@ Owner's call. Repo `zahidhossin39/SkyShot` (GitHub redirects `shutter` links, so
   - Dropped on merge: a version rollback to 1.1.0 and Windows timestamp-signing settings (no certificate yet).
 - **OCR, AI, overlay (#2).** Tall images are read in overlapping 10,000 px bands and merged without duplicate lines. AI re-read: 45 s timeout; images shrunk to ≤2560 px and ≤3.5 MB. Each finished shot is PNG-encoded once and reused for history and shelf. History IDs get a sequence number (two shots in one millisecond no longer collide). Overlay: labels and pop-ups avoid each other, stale OCR / AI answers are ignored, a 5 s frame timeout, a highlighter line drag becomes a readable band, colour-picker close button. Settings: error banner; PrtSc combos record reliably.
   - Changed on merge (owner, 2026-12-04): starting a new selection keeps blurs and marks; the PR cleared them with no undo.
+
+## Windows code signing via SignPath Foundation (decided 2026-12-05)
+
+- Problem: Panda Dome quarantined the unsigned 1.1.1 and 1.2.0 installs on a friend's PC ("screenshot-app.exe (Virus)"), so the app vanished from search. VirusTotal: 0 vendors flagged the 1.2.0 installer. Silent Voice ships the same unsigned way without this, likely because Sky Shot's mix (screen capture + simulated input + start with Windows + hidden full-screen windows) matches a spyware heuristic. Unproven: no detection name yet.
+- Owner's call: no paid certificate. Apply to SignPath Foundation (free for OSS; publisher shows as "SignPath Foundation"; every release approved by hand; all committers need GitHub MFA).
+- Done in the repo: `CODE_SIGNING_POLICY.md` (roles, privacy), README link, `release.ps1` appends the policy line to every release page.
+- Still to do after approval: workflow signs the inner exe and the NSIS installer through `signpath/github-action-submit-signing-request` (needs `SIGNPATH_API_TOKEN` secret and org id). Signing doesn't skip SmartScreen at first; reputation builds over downloads.

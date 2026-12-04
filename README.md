@@ -43,6 +43,8 @@ The install script automatically picks the right package for your distro: `.deb`
 
 Sky Shot updates itself on Windows, macOS, and AppImage via **Settings → Check for updates**. For `.deb` or `.rpm` installs, re-run the install script to upgrade.
 
+**Code signing policy:** free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). Team roles and privacy: [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md).
+
 <details>
 <summary><strong>macOS & Linux setup notes</strong></summary>
 

@@ -39,6 +39,13 @@ function Edit($path, $pattern, $replacement) {
 # --- preconditions
 if (-not (Test-Path $NotesFile)) { throw "notes file missing: $NotesFile" }
 if ($Notes -match '[\r\n"]') { throw 'Notes must be one line without double quotes' }
+# SignPath requires "Code signing policy" on every release page; add it unless the notes have it.
+$body = [IO.File]::ReadAllText((Resolve-Path $NotesFile), $Utf8)
+if ($body -notmatch 'Code signing policy') {
+  $body = $body.TrimEnd() + "`n`n---`n[Code signing policy](https://github.com/$Repo/blob/main/CODE_SIGNING_POLICY.md): free code signing provided by SignPath.io, certificate by SignPath Foundation.`n"
+}
+$NotesFile = Join-Path ([IO.Path]::GetTempPath()) "skyshot-notes-$Version.md"
+[IO.File]::WriteAllText($NotesFile, $body, $Utf8)
 if ($Resume -and -not (git tag -l $Tag)) { throw "-Resume: tag $Tag doesn't exist" }
 if (-not $Resume) {
 if ((git rev-parse --abbrev-ref HEAD) -ne 'main') { throw 'release from main' }
