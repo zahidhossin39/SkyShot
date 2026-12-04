@@ -172,7 +172,10 @@ pub fn set(app: &AppHandle, action: &str, accel: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if wayland() {
         crate::portal_keys::request_rebind();
-        crate::portal_keys::bind(app, &app.state::<AppState>().settings.lock().unwrap().hotkey_capture.clone(), &app.state::<AppState>().settings.lock().unwrap().hotkey_text.clone());
+        // Copy out first: two lock() calls in one statement would hold both guards at once,
+        // and the second waits on the first forever (froze Settings on Wayland).
+        let s = state.settings.lock().unwrap().clone();
+        crate::portal_keys::bind(app, &s.hotkey_capture, &s.hotkey_text);
         return Ok(());
     }
     register_all(app);
