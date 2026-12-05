@@ -41,7 +41,29 @@
         </button>
       </nav>
 
-      <p class="rail-foot" id="version"></p>
+      <div class="rail-update" id="rail-update" hidden>
+        <button type="button" class="rail-update-btn" id="rail-update-btn">
+          <span class="ru-fill" aria-hidden="true"></span>
+          <svg class="ru-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4.5v10M7.5 10.5l4.5 4.5 4.5-4.5M6 19.5h12" /></svg>
+          <span class="ru-label" aria-live="polite">Update available</span>
+        </button>
+        <button type="button" class="rail-update-x" id="rail-update-x" aria-label="Not now" title="Not now">×</button>
+      </div>
+      <div class="rail-foot">
+        <div class="theme-switch" id="theme" role="radiogroup" aria-label="Theme" data-index="0">
+          <span class="ts-thumb" aria-hidden="true"></span>
+          <button type="button" role="radio" data-theme-choice="system" aria-checked="true" aria-label="Match system" title="Match system">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="11.5" rx="2" /><path d="M9 20h6M12 16v4" /></svg>
+          </button>
+          <button type="button" role="radio" data-theme-choice="light" aria-checked="false" aria-label="Light" title="Light" tabindex="-1">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4" /></svg>
+          </button>
+          <button type="button" role="radio" data-theme-choice="dark" aria-checked="false" aria-label="Dark" title="Dark" tabindex="-1">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" /></svg>
+          </button>
+        </div>
+        <span class="version" id="version"></span>
+      </div>
     </aside>
 
     <main>
@@ -59,22 +81,25 @@
         <div class="group">
           <div class="row">
             <div class="row-text">
-              <div class="label">Capture an area</div>
+              <div class="label">Capture an area <button class="info" type="button" aria-expanded="false" aria-controls="info-capture" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></div>
               <div class="status" id="capture-status"></div>
+              <p class="info-text" id="info-capture" hidden>Freezes the screen so you can drag over any part of it. Then blur private details, draw, copy the text in it, scroll to capture a long page, or save. Esc cancels.</p>
             </div>
             <button class="hotkey" data-action="capture" aria-label="Change the capture shortcut"></button>
           </div>
           <div class="row">
             <div class="row-text">
-              <div class="label">Grab text only</div>
+              <div class="label">Grab text only <button class="info" type="button" aria-expanded="false" aria-controls="info-text" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></div>
               <div class="status" id="text-status"></div>
+              <p class="info-text" id="info-text" hidden>Drag over anything with words in it (a video, a photo, a PDF or app that won't let you select) and the text is copied straight to your clipboard. Nothing is saved, and it all runs on your computer.</p>
             </div>
             <button class="hotkey" data-action="text" aria-label="Change the text grab shortcut"></button>
           </div>
           <div class="row">
             <div class="row-text grow">
-              <div class="label">Double-tap to capture</div>
+              <div class="label">Double-tap to capture <button class="info" type="button" aria-expanded="false" aria-controls="info-tap" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></div>
               <div class="hint" id="tap-hint">Tap one key twice, quickly. One key, nothing to hold.</div>
+              <p class="info-text" id="info-tap" hidden>A second way to start a capture, without a key combination: tap the key you pick here twice in a row, quickly, like a double-click. Holding it down, or using it together with other keys (Right Ctrl+C), doesn't count, so it won't get in the way of your typing. Pick a key you rarely press on its own. Your normal capture shortcut keeps working too.</p>
             </div>
             <select id="tap-key" aria-label="Double-tap key">
               <option value="">Off</option>
@@ -142,8 +167,9 @@
         <div class="group">
           <div class="row">
             <div class="row-text grow">
-              <div class="label">Keep screenshots for</div>
+              <div class="label">Keep screenshots for <button class="info" type="button" aria-expanded="false" aria-controls="info-keep" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></div>
               <div class="hint">Starred shots are always kept. Hidden or redacted text is never stored.</div>
+              <p class="info-text" id="info-keep" hidden>History keeps a copy of every shot you copy or save, so you can find it again later by searching for any word in it. Shots older than this are deleted to save space. Star one in History to keep it for good.</p>
             </div>
             <select id="history-days" aria-label="Keep screenshots for">
               <option value="1">1 day</option>
@@ -173,7 +199,8 @@
         <div class="group">
           <div class="row">
             <div class="row-text grow">
-              <div class="label">Provider</div>
+              <div class="label">Provider <button class="info" type="button" aria-expanded="false" aria-controls="info-ai" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></div>
+              <p class="info-text" id="info-ai" hidden>Sky Shot reads text on your computer. When that struggles (a blurry photo, handwriting), the capture screen offers “Re-read with AI”. Only the area you clicked is sent, to the provider you pick, with your own API key. Nothing is ever sent unless you click it.</p>
             </div>
             <select id="ai-provider" aria-label="AI provider">
               <option value="claude">Claude (Anthropic)</option>
@@ -198,31 +225,22 @@
       <section class="page" data-page="general" hidden>
         <header>
           <h1>Settings</h1>
-          <p>How Sky Shot starts, looks and updates.</p>
+          <p>How Sky Shot starts and updates. Light or dark: the switch at the bottom left.</p>
         </header>
         <div class="group">
-          <div class="row">
-            <div class="row-text grow">
-              <div class="label">Theme</div>
-              <div class="hint">System follows your computer’s light or dark setting.</div>
-            </div>
-            <div class="seg" id="theme" role="group" aria-label="Theme">
-              <button type="button" data-theme-choice="system" aria-pressed="true">System</button>
-              <button type="button" data-theme-choice="light" aria-pressed="false">Light</button>
-              <button type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>
-            </div>
-          </div>
           <label class="row">
             <span class="row-text grow">
-              <span class="label" id="autostart-label">Start when you sign in</span>
+              <span class="label"><span id="autostart-label">Start when you sign in</span> <button class="info" type="button" aria-expanded="false" aria-controls="info-autostart" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></span>
               <span class="hint">So your shortcuts work right after you sign in.</span>
+              <span class="info-text" id="info-autostart" hidden>Sky Shot starts quietly in the tray (no window) when you turn on your computer, so your shortcuts work right away. While it waits it uses no CPU and little memory, and nothing runs until you press a shortcut. Open it any time from the Start menu or the tray icon.</span>
             </span>
             <input type="checkbox" role="switch" class="switch" id="autostart" />
           </label>
           <label class="row">
             <span class="row-text grow">
-              <span class="label">Pinning shelf</span>
+              <span class="label">Pinning shelf <button class="info" type="button" aria-expanded="false" aria-controls="info-shelf" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></span>
               <span class="hint">Every finished shot also lands on a small shelf at the screen edge, ready to drag into any app. Also F in the capture toolbar.</span>
+              <span class="info-text" id="info-shelf" hidden>Handy when you take several shots for one message: each appears as a thumbnail at the screen edge. Drag it into a chat, an email or a document and it leaves the shelf. Drag the shelf's top bar to move it to the other side.</span>
             </span>
             <input type="checkbox" role="switch" class="switch" id="pinning" />
           </label>

@@ -330,3 +330,13 @@ Owner's report on 1.2.0 + the first fix: the Gmail capture still ended early, no
 - The card window is `content_protected`: Windows excludes it from capture (`WDA_EXCLUDEFROMCAPTURE`, verified affinity 0x11), macOS sets sharingType none. So it never appears in screenshots or stitches, even over the captured area. Linux has no such flag, so there the live progress is skipped during the capture (Stitching and the result still show).
 - Names: **Scrolling capture** while frames are taken ("Frame N · Esc or Stop to finish"), **Stitching** while the frames are joined, **Long screenshot copied** when done.
 - Verified on a real Gmail thread through the dev app (capture → drag → L): full 1421 × 1434 with the mouse wiggled the whole time, no card in the stitch; Esc after 1.5 s stopped at 1091 px and kept it. Card states checked in `dev/mock-toast.html`.
+
+## Starts quietly, opens in one click, Silent Voice-style footer (2026-12-06)
+
+Owner's list after the scrolling-capture fix.
+- **Sign-in start is quiet.** The Run-key entry carries `--autostart` (`AUTOSTART_ARG`); launched with it, the app starts in the tray and opens no window. Any other launch (Start menu, desktop shortcut, a second click while running) opens Settings at once, so one click is enough. "Start when you sign in" is now on by default for fresh installs (first run only; turning it off sticks). Idle cost measured: 0 CPU over 10 s, ~200 MB private memory in total, mostly WebView2 for the pre-created overlay/toast windows (main exe ~9 MB).
+- Dev builds (`\target\debug\`, `\target\release\`) never register autostart, so the startup entry can't point at a dev exe. An installed copy rewrites the entry with its own path the next time it starts.
+- **Settings window** is resizable and maximizable (min 720 × 520); the page centres and widens to 760 px on big windows.
+- **Footer like Silent Voice:** a three-way theme switch (System / Light / Dark icons, sliding thumb, arrow keys) and the version (`v1.2.0`) at the bottom of the sidebar. The Theme row left the Settings page.
+- **Update button in the sidebar:** Settings checks for an update 0.4 s after it opens; if one exists, "Update to vX" appears above the footer (fill shows download %, then Installing / Restarting; × hides it for this session). It drives the same install as the General page button.
+- **Info buttons (ⓘ)** next to features that need explaining: capture shortcut, text shortcut, double-tap key, keep shots, AI re-read, start at sign-in, pinning shelf. Clicking opens a short panel; it never flips the switch next to it.

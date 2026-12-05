@@ -46,8 +46,9 @@ pub fn open_settings(app: &AppHandle) {
     if let Ok(win) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
         .title("Sky Shot Settings")
         .inner_size(820.0, 600.0)
-        .resizable(false)
-        .maximizable(false)
+        .min_inner_size(720.0, 520.0)
+        .resizable(true)
+        .maximizable(true)
         .center()
         .build()
     {
@@ -788,7 +789,11 @@ fn is_stray_autostart_exe(exe: &std::path::Path, has_appimage_env: bool) -> bool
     #[cfg(windows)]
     {
         let _ = has_appimage_env;
-        s.contains(r"\Packages\") && s.contains(r"\LocalCache\")
+        // A launch from a packaged app (virtualized AppData), or a dev build: neither may own
+        // "start when you sign in" (a dev run once pointed the owner's startup entry at target\debug).
+        (s.contains(r"\Packages\") && s.contains(r"\LocalCache\"))
+            || s.contains(r"\target\debug\")
+            || s.contains(r"\target\release\")
     }
     #[cfg(target_os = "linux")]
     {
@@ -800,6 +805,25 @@ fn is_stray_autostart_exe(exe: &std::path::Path, has_appimage_env: bool) -> bool
     {
         let _ = (s, has_appimage_env);
         false
+    }
+}
+
+/// Argument the sign-in launch carries (Run key on Windows, LaunchAgent on macOS, .desktop on Linux).
+const AUTOSTART_ARG: &str = "--autostart";
+
+fn launched_at_sign_in(mut args: impl Iterator<Item = String>) -> bool {
+    args.any(|a| a == AUTOSTART_ARG)
+}
+
+/// A screenshot tool is only useful if its shortcuts work right after sign-in, so a fresh install
+/// starts with the computer (Settings turns it off). Not from a dev build or a packaged launch.
+fn enable_autostart_by_default(app: &AppHandle) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    if is_stray_autostart_exe(&exe, std::env::var_os("APPIMAGE").is_some()) {
+        return;
+    }
+    if let Err(e) = app.autolaunch().enable() {
+        crate::log!("[autostart] default enable failed: {e}");
     }
 }
 
@@ -1049,7 +1073,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        // The sign-in launch carries --autostart, so it starts quietly in the tray.
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![AUTOSTART_ARG])))
         .setup(|app| {
             if let Ok(dir) = app.path().app_data_dir() {
                 applog::init(dir.join("logs"));
@@ -1087,9 +1112,13 @@ pub fn run() {
             // Retention also runs on start, so shots expire even without new captures.
             let h = handle.clone();
             std::thread::spawn(move || history::prune(&h));
-            // A tray app is invisible; show settings once so the user knows it's running.
-            if first_run {
+            // Started by the user (Start menu, desktop, installer): show Settings at once, so one
+            // click opens the app. Started at sign-in: stay quietly in the tray.
+            if first_run || !launched_at_sign_in(std::env::args()) {
                 open_settings(handle);
+            }
+            if first_run {
+                enable_autostart_by_default(handle);
             }
             refresh_autostart(handle);
             Ok(())
@@ -1179,6 +1208,15 @@ mod autostart_tests {
         assert!(!is_stray_autostart_exe(Path::new("/tmp/.mount_SkyShoXYZ/usr/bin/skyshot"), true));
         assert!(is_stray_autostart_exe(Path::new("/work/SkyShot/src-tauri/target/debug/skyshot"), false) || !cfg!(target_os = "linux"));
         assert!(!is_stray_autostart_exe(Path::new("/usr/bin/skyshot"), false));
+        assert!(is_stray_autostart_exe(Path::new(r"D:\work\SkyShot\src-tauri\target\debug\screenshot-app.exe"), false) || !cfg!(windows));
+        assert!(!is_stray_autostart_exe(Path::new(r"C:\Users\me\AppData\Local\Sky Shot\screenshot-app.exe"), false));
+    }
+
+    #[test]
+    fn only_the_sign_in_launch_starts_quietly() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>().into_iter();
+        assert!(launched_at_sign_in(args(&["screenshot-app.exe", "--autostart"])));
+        assert!(!launched_at_sign_in(args(&["screenshot-app.exe"])), "Start menu / desktop click");
     }
 }
 

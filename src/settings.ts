@@ -457,19 +457,46 @@ function applyTheme(t: Theme) {
   else document.documentElement.dataset.theme = t;
   // The title bar is drawn by Windows: tell it too, or it stays light in dark mode.
   getCurrentWindow().setTheme(t === "system" ? null : t).catch(() => {});
-  document.querySelectorAll<HTMLButtonElement>("#theme button").forEach((b) =>
-    b.setAttribute("aria-pressed", String(b.dataset.themeChoice === t)),
-  );
+  // Footer switch (like Silent Voice): a thumb slides to the chosen icon; roving tabindex.
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>("#theme button")];
+  buttons.forEach((b, i) => {
+    const on = b.dataset.themeChoice === t;
+    b.setAttribute("aria-checked", String(on));
+    b.tabIndex = on ? 0 : -1;
+    if (on) $("theme").dataset.index = String(i);
+  });
 }
 
+function chooseTheme(t: Theme) {
+  try {
+    if (t === "system") localStorage.removeItem(THEME_KEY);
+    else localStorage.setItem(THEME_KEY, t);
+  } catch {}
+  applyTheme(t);
+}
+const THEMES: Theme[] = ["system", "light", "dark"];
 document.querySelectorAll<HTMLButtonElement>("#theme button").forEach((b) =>
-  b.addEventListener("click", () => {
-    const t = b.dataset.themeChoice as Theme;
-    try {
-      if (t === "system") localStorage.removeItem(THEME_KEY);
-      else localStorage.setItem(THEME_KEY, t);
-    } catch {}
-    applyTheme(t);
+  b.addEventListener("click", () => chooseTheme(b.dataset.themeChoice as Theme)),
+);
+$("theme").addEventListener("keydown", (e) => {
+  const step = e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : 0;
+  if (!step) return;
+  e.preventDefault();
+  const next = THEMES[(THEMES.indexOf(readTheme()) + step + 3) % 3];
+  chooseTheme(next);
+  document.querySelector<HTMLButtonElement>(`#theme [data-theme-choice="${next}"]`)?.focus();
+});
+
+// ---------------------------------------------------------------- info buttons
+// The (i) next to a feature opens a short plain-English explanation under it.
+document.querySelectorAll<HTMLButtonElement>("button.info").forEach((b) =>
+  b.addEventListener("click", (e) => {
+    e.preventDefault(); // inside a <label> row it would also flip the switch
+    e.stopPropagation();
+    const text = document.getElementById(b.getAttribute("aria-controls")!)!;
+    const open = text.hidden;
+    text.hidden = !open;
+    b.setAttribute("aria-expanded", String(open));
   }),
 );
 window.addEventListener("storage", (e) => {
@@ -510,7 +537,7 @@ $("open-prtsc-setting").addEventListener("click", () => {
 listen("hotkeys:changed", () => void refresh().catch((err) => showBanner(String(err))));
 
 // ---------------------------------------------------------------- updates
-getVersion().then((v) => ($("version").textContent = `Version ${v}`));
+getVersion().then((v) => ($("version").textContent = `v${v}`));
 
 $("open-logs").addEventListener("click", () => {
   showBanner("");
@@ -531,7 +558,39 @@ function setUpdate(state: UpdState, label: string, status?: string) {
   if (status !== undefined) updateStatus.textContent = status;
   updateBtn.disabled = state === "checking" || state === "downloading" || state === "installing" || state === "done";
   updateBtn.classList.toggle("primary", state === "available");
+  syncRail(state);
 }
+
+// The sidebar button (like Silent Voice): appears as soon as a new version is found and
+// mirrors the install. Hidden while there's nothing to install; × hides it until next open.
+const rail = $("rail-update");
+const railBtn = $<HTMLButtonElement>("rail-update-btn");
+const railLabel = railBtn.querySelector<HTMLElement>(".ru-label")!;
+let railDismissed = false;
+function syncRail(state: UpdState, p?: number) {
+  const show = !!available && !railDismissed && ["available", "downloading", "installing", "done", "error"].includes(state);
+  rail.hidden = !show;
+  rail.dataset.state = state;
+  railBtn.disabled = state === "downloading" || state === "installing" || state === "done";
+  if (p !== undefined) rail.style.setProperty("--p", String(p));
+  railLabel.textContent =
+    state === "available"
+      ? `Update to v${available?.version}`
+      : state === "downloading"
+        ? p
+          ? `Updating… ${Math.round(p * 100)}%`
+          : "Updating…"
+        : state === "installing"
+          ? "Installing…"
+          : state === "done"
+            ? "Restarting…"
+            : "Update failed · retry";
+}
+railBtn.addEventListener("click", () => updateBtn.click());
+$("rail-update-x").addEventListener("click", () => {
+  railDismissed = true;
+  rail.hidden = true;
+});
 
 const mb = (n: number) => (n / 1048576).toFixed(1);
 listen<{ done: number; total: number | null }>("update:progress", ({ payload: { done, total } }) => {
@@ -541,6 +600,7 @@ listen<{ done: number; total: number | null }>("update:progress", ({ payload: { 
   updateBtn.classList.toggle("unsized", !total);
   updateLabel.textContent = total ? `Downloading ${Math.round(p * 100)}%` : "Downloading…";
   updateStatus.textContent = total ? `${mb(done)} of ${mb(total)} MB` : `${mb(done)} MB`;
+  syncRail("downloading", p);
 });
 listen("update:installing", () => setUpdate("installing", "Installing…", "Almost there. Sky Shot restarts on its own."));
 listen("update:done", () => setUpdate("done", "Restarting", "Updated. Opening the new version…"));
@@ -579,3 +639,21 @@ updateBtn.addEventListener("click", async () => {
     setUpdate("error", available ? "Try again" : "Check for updates", `Couldn't update: ${e}`);
   }
 });
+
+// Look for a new version right after opening, so the sidebar button shows within a second or
+// two (owner, 2026-12-06: like Silent Voice). Quiet: no spinner, nothing shown if it fails.
+setTimeout(async () => {
+  if (updateBtn.dataset.state !== "idle") return; // the user already pressed Check
+  try {
+    const u = await invoke<{ version: string; manual: boolean } | null>("check_update");
+    if (!u || updateBtn.dataset.state !== "idle") return;
+    available = u;
+    setUpdate(
+      "available",
+      u.manual ? `Download ${u.version}` : `Update to ${u.version}`,
+      u.manual
+        ? `Version ${u.version} is available. Install it with your package manager or from the download page.`
+        : `Version ${u.version} is available.`,
+    );
+  } catch {}
+}, 400);

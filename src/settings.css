@@ -1,5 +1,10 @@
 @import "./theme.css";
 
+/* Without this, display:flex elements ignore `hidden`. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   display: grid;
   grid-template-columns: 232px 1fr;
@@ -102,12 +107,213 @@ nav svg {
   stroke-linejoin: round;
 }
 
+/* ---- footer: theme switch + version (same layout as Silent Voice) ---- */
 .rail-foot {
-  margin: auto 0 0;
-  padding: 0 16px;
-  font-size: 12px;
+  margin: auto -12px -16px; /* pinned to the bottom of the sidebar */
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+.rail-update:not([hidden]) + .rail-foot {
+  margin-top: 0; /* the update button above takes the free space instead */
+}
+.version {
+  font-size: 11px;
   line-height: 16px;
   color: var(--md-sys-color-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Three 28 px icons, 2 px apart; the thumb slides 30 px a step. */
+.theme-switch {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--md-sys-shape-corner-full);
+  box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant);
+}
+.ts-thumb {
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--md-sys-color-secondary-container);
+  transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.theme-switch[data-index="1"] .ts-thumb { transform: translateX(30px); }
+.theme-switch[data-index="2"] .ts-thumb { transform: translateX(60px); }
+.theme-switch button {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+  transition: color 200ms;
+}
+.theme-switch button:hover,
+.theme-switch button[aria-checked="true"] {
+  color: var(--md-sys-color-on-secondary-container);
+}
+.theme-switch button:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 1px;
+}
+.theme-switch svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---- "Update available" in the sidebar: filled, shows the download as it goes ---- */
+.rail-update {
+  margin-top: auto;
+  display: flex;
+  gap: 4px;
+  animation: ru-in 360ms var(--md-sys-motion-easing-emphasized-decelerate) both;
+}
+@keyframes ru-in {
+  from { opacity: 0; transform: translateY(8px); }
+}
+.rail-update-btn {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.rail-update-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary) 8%, var(--md-sys-color-primary));
+}
+.rail-update-btn:disabled { cursor: default; }
+.ru-label {
+  position: relative;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.ru-icon {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.rail-update[data-state="available"] .ru-icon { animation: ru-bob 1.6s ease-in-out infinite; }
+@keyframes ru-bob { 50% { transform: translateY(2px); } }
+/* Download progress: a lighter band grows across the button. */
+.ru-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--p, 0) * 100%);
+  background: color-mix(in srgb, var(--md-sys-color-on-primary) 22%, transparent);
+  transition: width 200ms linear;
+}
+.rail-update:not([data-state="downloading"]) .ru-fill { width: 0; }
+.rail-update[data-state="installing"] .ru-fill,
+.rail-update[data-state="done"] .ru-fill { width: 100%; }
+.rail-update[data-state="error"] .rail-update-btn {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+.rail-update-x {
+  flex: none;
+  width: 36px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: none;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 16px;
+  cursor: pointer;
+}
+.rail-update-x:hover { color: var(--md-sys-color-on-surface); }
+.rail-update:not([data-state="available"]):not([data-state="error"]) .rail-update-x { display: none; }
+
+/* ---- (i) buttons and their explanations ---- */
+button.info {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-left: 2px;
+  padding: 0;
+  vertical-align: -4px;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+}
+button.info:hover,
+button.info[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
+  color: var(--md-sys-color-primary);
+}
+button.info:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+}
+button.info svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.info-text {
+  display: block;
+  margin: 6px 0 2px;
+  padding: 8px 12px;
+  max-width: 60ch;
+  border-radius: var(--md-sys-shape-corner-small);
+  background: color-mix(in srgb, var(--md-sys-color-primary) 7%, transparent);
+  color: var(--md-sys-color-on-surface);
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 400;
+  animation: enter 220ms var(--md-sys-motion-easing-emphasized-decelerate);
+}
+.info-text[hidden] { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ts-thumb, .rail-update, .rail-update[data-state="available"] .ru-icon, .info-text { animation: none; transition: none; }
 }
 
 /* ---------------------------------------------------------------- page */
@@ -119,6 +325,7 @@ main {
 
 .page {
   max-width: 620px;
+  margin-inline: auto; /* centred when the window is maximized */
   animation: enter 300ms var(--md-sys-motion-easing-emphasized-decelerate);
 }
 
@@ -888,7 +1095,7 @@ button.hotkey.recording {
   justify-content: space-between;
   gap: 12px;
   max-width: 620px;
-  margin-bottom: 16px;
+  margin: 0 auto 16px;
   padding: 10px 14px;
   border-radius: var(--md-sys-shape-corner-medium);
   background: var(--md-sys-color-error-container);
@@ -912,4 +1119,12 @@ button.hotkey.recording {
 
 .error-banner .banner-close:hover {
   background: color-mix(in srgb, currentColor var(--md-state-hover), transparent);
+}
+
+/* Maximized: let the content breathe a little, still a readable line length. */
+@media (min-width: 1200px) {
+  .page,
+  .error-banner {
+    max-width: 760px;
+  }
 }
