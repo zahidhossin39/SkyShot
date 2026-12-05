@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "toast",
+  "description": "Sky Shot's notification card. Hiding, Stop and Open History go through app commands.",
+  "windows": ["toast"],
+  "permissions": ["core:default"]
+}

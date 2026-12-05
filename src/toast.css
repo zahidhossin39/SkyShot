@@ -1,0 +1,261 @@
+@import "./theme.css";
+
+/* The window is the card plus a 12 px margin for its shadow; everything outside is transparent. */
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  user-select: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+#card {
+  position: absolute;
+  inset: 12px;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 56px 1fr auto;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 12px 12px 14px;
+  border-radius: var(--md-sys-shape-corner-large);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 70%, transparent);
+  box-shadow: var(--md-elevation-3);
+  overflow: hidden;
+  animation: enter 260ms var(--md-sys-motion-easing-emphasized-decelerate) both;
+}
+#card.leaving {
+  animation: leave 180ms var(--md-sys-motion-easing-standard) both;
+}
+#card[data-kind="done"] {
+  cursor: pointer;
+}
+
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+}
+@keyframes leave {
+  to {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+}
+
+/* ---- media: logo with a progress ring, or the shot's thumbnail with a tick ---- */
+#media {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  display: grid;
+  place-items: center;
+}
+#logo {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+}
+#ring {
+  position: absolute;
+  inset: 2px;
+  width: 52px;
+  height: 52px;
+  fill: none;
+  stroke: var(--md-sys-color-primary);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 40 111;
+  opacity: 0;
+  transition: opacity 200ms;
+}
+#card[data-kind="progress"] #ring {
+  opacity: 1;
+  animation: spin 1s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+#thumb {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  object-position: top;
+  border-radius: 10px;
+  outline: 1px solid var(--md-sys-color-outline-variant);
+  animation: pop 320ms var(--md-sys-motion-easing-emphasized-decelerate) both;
+}
+#card:has(#thumb:not([hidden])) #logo {
+  display: none;
+}
+#badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: none;
+  place-items: center;
+  font: 700 13px/1 system-ui, sans-serif;
+  border: 2px solid var(--md-sys-color-surface-container-high);
+}
+#card[data-kind="done"] #badge {
+  display: grid;
+  background: var(--md-sys-color-success);
+  color: var(--md-sys-color-surface);
+  animation: pop 360ms 120ms var(--md-sys-motion-easing-emphasized-decelerate) both;
+}
+#card[data-kind="done"] #badge::before {
+  content: "✓";
+}
+#card[data-kind="error"] #badge {
+  display: grid;
+  background: var(--md-sys-color-error);
+  color: var(--md-sys-color-on-error);
+}
+#card[data-kind="error"] #badge::before {
+  content: "!";
+}
+@keyframes pop {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+/* ---- text ---- */
+#text {
+  min-width: 0;
+}
+#app {
+  font-size: 11px;
+  line-height: 14px;
+  letter-spacing: 0.4px;
+  font-weight: 600;
+  color: var(--md-sys-color-primary);
+}
+#title {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#body {
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- actions ---- */
+#actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  align-self: start;
+}
+#actions button {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  border: 0;
+  cursor: pointer;
+  border-radius: var(--md-sys-shape-corner-full);
+}
+#stop,
+#open {
+  align-self: center;
+  height: 32px;
+  padding: 0 14px;
+  margin-top: 12px;
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+#stop:hover,
+#open:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 10%, var(--md-sys-color-secondary-container));
+}
+#close {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  line-height: 24px;
+  font-size: 18px !important;
+  font-weight: 400 !important;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+#card:hover #close {
+  opacity: 1;
+}
+#close:hover {
+  background: var(--hover);
+}
+#card[data-kind="progress"] #close {
+  display: none;
+}
+
+/* ---- indeterminate bar along the bottom while working ---- */
+#bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3px;
+  overflow: hidden;
+  opacity: 0;
+}
+#card[data-kind="progress"] #bar {
+  opacity: 1;
+}
+#bar::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 35%;
+  border-radius: 3px;
+  background: var(--md-sys-color-primary);
+  animation: slide 1.3s var(--md-sys-motion-easing-standard) infinite;
+}
+@keyframes slide {
+  from {
+    left: -35%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #card,
+  #card.leaving,
+  #thumb,
+  #badge {
+    animation-duration: 1ms !important;
+  }
+  #card[data-kind="progress"] #ring {
+    animation-duration: 3s;
+  }
+  #bar::before {
+    animation-duration: 3s;
+  }
+}

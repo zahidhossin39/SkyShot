@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sky Shot</title>
+    <script src="/theme-init.js"></script>
+    <link rel="stylesheet" href="/src/toast.css" />
+    <script type="module" src="/src/toast.ts" defer></script>
+  </head>
+  <body>
+    <div id="card" role="status" aria-live="polite" data-kind="info" hidden>
+      <div id="media">
+        <img id="logo" src="/src/assets/logo.png" width="40" height="40" alt="" />
+        <svg id="ring" viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="24" /></svg>
+        <img id="thumb" alt="" hidden />
+        <span id="badge" aria-hidden="true"></span>
+      </div>
+      <div id="text">
+        <div id="app"><span>Sky Shot</span></div>
+        <div id="title"></div>
+        <div id="body"></div>
+      </div>
+      <div id="actions">
+        <button id="stop" type="button" hidden>Stop</button>
+        <button id="open" type="button" hidden>Open</button>
+        <button id="close" type="button" aria-label="Dismiss" title="Dismiss">×</button>
+      </div>
+      <div id="bar" aria-hidden="true"></div>
+    </div>
+  </body>
+</html>

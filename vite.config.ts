@@ -10,7 +10,8 @@ export default defineConfig(() => ({
   //
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
-  // Pages: the capture overlay (one window per monitor), settings, the shelf of pinned shots, history.
+  // Pages: the capture overlay (one window per monitor), settings, the shelf of pinned shots, history,
+  // and the notification card (toast).
   build: {
     rollupOptions: {
       input: {
@@ -18,6 +19,7 @@ export default defineConfig(() => ({
         settings: "settings.html",
         shelf: "shelf.html",
         history: "history.html",
+        toast: "toast.html",
       },
     },
   },

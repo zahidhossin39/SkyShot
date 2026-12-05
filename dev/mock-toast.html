@@ -1,0 +1,53 @@
+<!doctype html>
+<!-- Browser mock of the notification card: fakes Tauri and loads the real toast.html markup +
+     src/toast.ts at the window's real size (384x112). Open http://localhost:1430/dev/mock-toast.html.
+     window.__emit("toast", { kind, title, body, stoppable, thumb }) shows a card;
+     window.__calls logs invoke() commands (toast_hide, scroll_stop, open_history_window). -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Toast mock</title>
+    <style>
+      html { background: repeating-conic-gradient(#ccd 0 25%, #eef 0 50%) 0 0 / 16px 16px; }
+      #frame { position: fixed; left: 40px; top: 40px; width: 384px; height: 112px; outline: 1px dashed #889; }
+    </style>
+    <script>
+      window.__calls = [];
+      const listeners = {};
+      window.__emit = (event, payload) => (listeners[event] || []).forEach((id) => window[`_${id}`]({ event, payload, id: 0 }));
+      window.__TAURI_INTERNALS__ = {
+        transformCallback: (cb) => {
+          const id = Math.floor(Math.random() * 1e9);
+          window[`_${id}`] = cb;
+          return id;
+        },
+        metadata: { currentWindow: { label: "toast" }, currentWebview: { windowLabel: "toast", label: "toast" } },
+        invoke: async (cmd, args) => {
+          window.__calls.push([cmd, args]);
+          if (cmd === "plugin:event|listen") return void (listeners[args.event] ||= []).push(args.handler);
+          return null;
+        },
+      };
+    </script>
+    <script type="module">
+      const html = await (await fetch("/toast.html")).text();
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const frame = document.createElement("iframe");
+      // The card is positioned against its window; an iframe of the window's size reproduces that.
+      frame.id = "frame";
+      frame.style.border = "0";
+      frame.style.background = "transparent";
+      frame.setAttribute("allowtransparency", "true");
+      document.body.append(frame);
+      const w = frame.contentWindow;
+      w.__TAURI_INTERNALS__ = window.__TAURI_INTERNALS__;
+      w.document.open();
+      w.document.write(html.replace("<head>", '<head><base href="/" />'));
+      w.document.close();
+      await new Promise((r) => frame.addEventListener("load", r, { once: true }));
+      window.__ready = new Promise((r) => setTimeout(r, 300));
+      window.__card = () => w.document.getElementById("card");
+    </script>
+  </head>
+  <body></body>
+</html>

@@ -13,7 +13,7 @@ Status, what's released and the hand-test list: SPEC.md §11.
 
 Before each run:
 1. Start the dev server (`npm run dev`, or `npm run tauri dev`) and stop it when done; a leftover one holds port 1430.
-2. Open `http://localhost:1430/dev/mock-overlay.html`, `/dev/mock-history.html` or `/dev/mock-settings.html` (`__emit(event, payload)` fires Rust events). They fake Tauri and load the real page's markup, so they never go stale.
+2. Open `http://localhost:1430/dev/mock-overlay.html`, `/dev/mock-history.html`, `/dev/mock-settings.html` or `/dev/mock-toast.html` (`__emit(event, payload)` fires Rust events). They fake Tauri and load the real page's markup, so they never go stale.
 3. Make sure the pane is showing (`tabs_select`). A hidden pane has `innerWidth` 0, freezes animation frames and times scripts out after 45 s.
 4. Start each script with `await window.__ready`, which resolves once the frame or the grid is drawn.
 5. Drive input with dispatched events in physical px divided by `scale()`. Trust `javascript_tool` values over screenshots; the pane scales oddly and screenshots can be stale.
@@ -47,6 +47,7 @@ Before each run:
 - The pen uses pointer events and `preventDefault`s pointerdown, so its presses never reach the overlay's mousedown handler. Synthetic PointerEvents can't be captured: stub `Element.prototype.setPointerCapture` when driving the pen from JS.
 - Dev server port is 1430, not Tauri's default 1420: the owner's Silent Voice project also uses 1420, and both bound it (IPv4 vs IPv6) so pages loaded from the wrong app.
 - Settings and History share `src/theme.css` tokens (light + dark).
+- The notification card is excluded from capture, so screenshots (yours too) never show it: check its look in `dev/mock-toast.html`, and in the real app by window title "Sky Shot" + `GetWindowDisplayAffinity` (0x11).
 - Dev testing: `screenshot-app.exe --capture | --text | --close` drives the running instance (stop the installed copy first: they share one instance). Logs: `crate::log!` prints and appends to `%APPDATA%\com.zaid-hossain.screenshot-app\logs\shutter.log` (Settings → General → Show logs), so the owner's machine has timings and errors too.
 - Dev profile: deps opt-level 3, own crate opt-level 1 (generic image code was ~20x slower unoptimized). `build.rs` emits `cargo:rerun-if-changed=icons`; regenerate app icons from `src-tauri/icons/app-icon.png` with `npm run tauri icon src-tauri/icons/app-icon.png` (`src-tauri/icons/tray.png` is separate).
 - PowerShell 5.1: `Set-Content -Encoding utf8` writes a BOM (breaks serde); commit messages with quotes need `git commit -F file`.

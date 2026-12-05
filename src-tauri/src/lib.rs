@@ -14,6 +14,7 @@ mod settings;
 mod shelf;
 mod state;
 mod tap_key;
+mod toast;
 mod tray;
 mod update;
 
@@ -112,6 +113,7 @@ pub(crate) enum WindowRole {
     Settings,
     History,
     Shelf,
+    Toast,
 }
 
 fn check_window_role(label: &str, allowed: &[WindowRole]) -> Result<(), String> {
@@ -119,6 +121,7 @@ fn check_window_role(label: &str, allowed: &[WindowRole]) -> Result<(), String> 
         "settings" => Some(WindowRole::Settings),
         "history" => Some(WindowRole::History),
         "shelf" => Some(WindowRole::Shelf),
+        "toast" => Some(WindowRole::Toast),
         _ => label
             .strip_prefix("overlay-")
             .filter(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
@@ -364,6 +367,10 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
     capture::close(&app);
     scroll::ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
     scroll::STOP.store(false, std::sync::atomic::Ordering::SeqCst);
+    scroll::watch_esc();
+    if toast::HIDDEN_FROM_CAPTURE {
+        toast::progress(&app, "Scrolling capture", "Starting…", true);
+    }
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(250)); // let the overlay disappear
         let back = app.cursor_position().ok();
@@ -380,7 +387,18 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
             parked.set(Some((cx, cy, k)));
             input.move_cursor(cx, cy);
             // No "hands off" toast here: it slid into the area being captured and got stitched in.
-            scroll::run_with(grab, |n| input.step(cx, cy, n), scroll::SETTLE_MS)
+            let frames = std::cell::Cell::new(1u32);
+            let step = |n| {
+                frames.set(frames.get() + 1);
+                let f = frames.get();
+                if toast::HIDDEN_FROM_CAPTURE {
+                    toast::progress(&app, "Scrolling capture", &format!("Frame {f} · Esc or Stop to finish"), true);
+                }
+                input.step(cx, cy, n)
+            };
+            let img = scroll::run_with(grab, step, scroll::SETTLE_MS);
+            toast::progress(&app, "Stitching", "Joining the frames into one long screenshot…", false);
+            img
         })();
         // Put the cursor back, unless the user already moved it somewhere else.
         if let (Some(p), Some((cx, cy, k))) = (back, parked.get())
@@ -393,12 +411,17 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
             Ok(img) => {
                 let (iw, ih) = img.dimensions();
                 match output::copy_image(img.as_raw(), iw, ih) {
-                    Ok(()) => output::notify(&app, "Long screenshot copied", &format!("{iw} × {ih}. Also saved to History.")),
-                    Err(e) => output::notify(&app, "Something went wrong", &e),
+                    Ok(()) => toast::done(
+                        &app,
+                        "Long screenshot copied",
+                        &format!("{iw} × {ih} px · in History"),
+                        toast::thumb(img.as_raw(), iw, ih),
+                    ),
+                    Err(e) => toast::error(&app, "Couldn't copy the screenshot", &e),
                 }
                 remember(&app, img.into_raw(), iw, ih, None);
             }
-            Err(e) => output::notify(&app, "Scrolling capture failed", &e),
+            Err(e) => toast::error(&app, "Scrolling capture failed", &e),
         }
     });
     Ok(())
@@ -500,8 +523,26 @@ fn history_reveal(app: AppHandle, window: WebviewWindow, id: String) -> Result<(
 /// which left the History window unable to close.
 #[tauri::command]
 async fn open_history_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    require_window(&window, &[WindowRole::Settings])?;
+    require_window(&window, &[WindowRole::Settings, WindowRole::Toast])?;
     open_history(&app);
+    Ok(())
+}
+
+// ---------- toast commands ----------
+
+/// The card finished hiding itself (after its fade-out).
+#[tauri::command]
+fn toast_hide(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Toast])?;
+    toast::hide(&app);
+    Ok(())
+}
+
+/// The Stop button on the scrolling-capture card.
+#[tauri::command]
+fn scroll_stop(window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Toast])?;
+    scroll::STOP.store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
@@ -1041,6 +1082,7 @@ pub fn run() {
             hotkeys::register_all(handle);
             tap_key::set(handle, &app.state::<AppState>().settings.lock().unwrap().tap_key.clone());
             capture::warm_up(handle);
+            toast::create(handle);
             update::check_on_start(handle);
             // Retention also runs on start, so shots expire even without new captures.
             let h = handle.clone();
@@ -1081,6 +1123,8 @@ pub fn run() {
             history_copy,
             history_reveal,
             open_history_window,
+            toast_hide,
+            scroll_stop,
             set_history_days,
             get_settings,
             pause_hotkeys,

@@ -4,7 +4,6 @@ use crate::{settings, state::AppState};
 use std::{borrow::Cow, path::PathBuf};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_notification::NotificationExt;
 
 #[cfg(target_os = "linux")]
 static LINUX_CLIPBOARD: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
@@ -89,8 +88,9 @@ fn default_path(app: &AppHandle) -> PathBuf {
     path
 }
 
+/// Every app message goes to Sky Shot's own card (see toast.rs), not the OS notification.
 pub fn notify(app: &AppHandle, title: &str, body: &str) {
-    let _ = app.notification().builder().title(title).body(body).show();
+    crate::toast::info(app, title, body);
 }
 
 /// action: "copy" (clipboard only) | "save" / "saveas" (save, and copy too: one click does both)

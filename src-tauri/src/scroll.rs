@@ -404,20 +404,26 @@ impl Input {
 /// Set by the Stop button; cleared when a capture starts.
 pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The user asked to stop: the Stop button, or Esc (Windows; elsewhere reading keys globally
-/// needs a permission, so the button is the way).
+/// The user asked to stop: the Stop button, or Esc (see `watch_esc`).
 fn stop_requested() -> bool {
-    if STOP.load(std::sync::atomic::Ordering::SeqCst) {
-        return true;
-    }
+    STOP.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// While a capture runs, poll Esc every 15 ms and turn a press into STOP. Checking only between
+/// steps (every ~0.5 s) missed a quick tap. Windows only: elsewhere reading keys globally needs a
+/// permission, so the card's Stop button is the way.
+pub fn watch_esc() {
     #[cfg(windows)]
-    unsafe {
+    std::thread::spawn(|| {
+        use std::sync::atomic::Ordering;
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
-        if GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000 != 0 {
-            return true;
+        while ACTIVE.load(Ordering::SeqCst) {
+            if unsafe { GetAsyncKeyState(VK_ESCAPE.0 as i32) } as u16 & 0x8000 != 0 {
+                STOP.store(true, Ordering::SeqCst);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
         }
-    }
-    false
+    });
 }
 
 #[cfg(windows)]
