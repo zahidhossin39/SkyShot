@@ -307,3 +307,11 @@ Owner's call. Repo `zahidhossin39/SkyShot` (GitHub redirects `shutter` links, so
 - Owner's call: no paid certificate. Apply to SignPath Foundation (free for OSS; publisher shows as "SignPath Foundation"; every release approved by hand; all committers need GitHub MFA).
 - Done in the repo: `CODE_SIGNING_POLICY.md` (roles, privacy), README link, `release.ps1` appends the policy line to every release page.
 - Still to do after approval: workflow signs the inner exe and the NSIS installer through `signpath/github-action-submit-signing-request` (needs `SIGNPATH_API_TOKEN` secret and org id). Signing doesn't skip SmartScreen at first; reputation builds over downloads.
+- **Rejected 2026-12-05:** not enough public visibility (0 stars, no outside articles or discussions). Reapply once that changes.
+
+### Later: grow visibility (owner, 2026-12-06)
+
+Parked, to deep-dive later. Goal: enough public signal to reapply to SignPath, and a much broader audience overall.
+- Research first: where screenshot / productivity tools find users (Reddit r/software, r/opensource, r/Windows; Hacker News "Show HN"; Product Hunt; YouTube reviewers; alternativeto.net; awesome-lists), what launch posts work, and what a good README / demo video / GitHub topics add.
+- Then: a launch plan, asking users for stars, and tracking stars, forks, downloads and outside mentions.
+- Reapply to SignPath (signpath.org/apply) when the repo shows real adoption.
