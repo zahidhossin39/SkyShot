@@ -27,4 +27,6 @@ $rect = scripts\dev\open-test-window.ps1 -Url 'https://zaidhossain.com' -Title s
 $env:SCROLL_TEST = "$rect,$env:TEMP\out.png"; cd src-tauri; cargo test real_scroll_capture -- --nocapture
 ```
 
+Open the window right before the test: if another window (Claude's) is on top, the wheel scrolls that and the stitch stays one frame. `SCROLL_JITTER=px` nudges the cursor once mid-capture, like a resting hand; `SCROLL_MIN_HEIGHT=rows` fails the test if the stitch is shorter. The test sets its own DPI awareness, so rects are physical pixels at any scaling.
+
 Check the stitch by OCR, not by eye; CLAUDE.md has the steps.

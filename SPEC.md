@@ -315,3 +315,8 @@ Parked, to deep-dive later. Goal: enough public signal to reapply to SignPath, a
 - Research first: where screenshot / productivity tools find users (Reddit r/software, r/opensource, r/Windows; Hacker News "Show HN"; Product Hunt; YouTube reviewers; alternativeto.net; awesome-lists), what launch posts work, and what a good README / demo video / GitHub topics add.
 - Then: a launch plan, asking users for stars, and tracking stars, forks, downloads and outside mentions.
 - Reapply to SignPath (signpath.org/apply) when the repo shows real adoption.
+
+## Scrolling capture: a resting hand no longer stops it (2026-12-06)
+
+- Bug: in Gmail the capture saved one frame; the log said "stopped by the user". The take-over check fired when the cursor moved more than 4 px from where it was parked, so a hand resting on the mouse stopped it before the first scroll.
+- Fix: only a move of more than 60 px (or Esc) stops it, and the cursor is put back on the area before every scroll. Proven on a real Chrome page with `real_scroll_capture`: a 6 px nudge stopped it before the fix; 6 px and 40 px nudges now give the full 19,167-row stitch.

@@ -360,10 +360,21 @@ impl Input {
             if let Some(e) = self.enigo.borrow_mut().as_mut()
                 && let Ok((px, py)) = e.location()
             {
-                return (px - x).abs() > 4 || (py - y).abs() > 4;
+                return took_over(px - x, py - y);
             }
             false
         }
+    }
+
+    /// One scroll step with the cursor parked at (x, y). False once the user took over.
+    pub fn step(&self, x: i32, y: i32, notches: i32) -> bool {
+        if self.user_interrupted(x, y) {
+            return false;
+        }
+        self.move_cursor(x, y); // undo a small nudge, so the wheel lands where it should
+        self.wheel(notches);
+        std::thread::sleep(std::time::Duration::from_millis(60)); // let the scroll start
+        !self.user_interrupted(x, y)
     }
 
     pub fn move_cursor(&self, x: i32, y: i32) {
@@ -377,7 +388,15 @@ impl Input {
     }
 }
 
-/// The user took over: moved the mouse away from where we parked it, or pressed Esc.
+/// How far the cursor may drift from where it was parked before that counts as the user taking
+/// over. It was 4 px, and a hand resting on the mouse stopped captures before the first scroll.
+const TAKE_OVER_PX: i32 = 60;
+
+fn took_over(dx: i32, dy: i32) -> bool {
+    dx.abs() > TAKE_OVER_PX || dy.abs() > TAKE_OVER_PX
+}
+
+/// The user took over: moved the mouse well away from where we parked it, or pressed Esc.
 #[cfg(windows)]
 pub fn user_interrupted(x: i32, y: i32) -> bool {
     use windows::Win32::{
@@ -386,7 +405,7 @@ pub fn user_interrupted(x: i32, y: i32) -> bool {
     };
     unsafe {
         let mut p = POINT::default();
-        let moved = GetCursorPos(&mut p).is_ok() && ((p.x - x).abs() > 4 || (p.y - y).abs() > 4);
+        let moved = GetCursorPos(&mut p).is_ok() && took_over(p.x - x, p.y - y);
         moved || GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000 != 0
     }
 }
@@ -454,15 +473,33 @@ mod tests {
         let mon = xcap::Monitor::all().unwrap().remove(0);
         let grab = || Ok(image::imageops::crop_imm(&mon.capture_image().unwrap(), x, y, w, h).to_image());
         let t = std::time::Instant::now();
+        // Physical pixels, like the app (a test exe isn't DPI aware, so the cursor would land
+        // elsewhere at 125/150% scaling).
+        #[cfg(windows)]
+        {
+            #[link(name = "user32")]
+            unsafe extern "system" {
+                fn SetProcessDpiAwarenessContext(v: isize) -> i32;
+            }
+            unsafe { SetProcessDpiAwarenessContext(-4) };
+        }
         let input = Input::new();
-        input.move_cursor((x + w / 2) as i32, (y + h / 2) as i32);
-        let go_on = |n| {
-            input.wheel(n);
-            std::thread::sleep(std::time::Duration::from_millis(60));
-            true
-        };
-        let img = run_with(grab, go_on, SETTLE_MS).unwrap();
+        let (cx, cy) = ((x + w / 2) as i32, (y + h / 2) as i32);
+        input.move_cursor(cx, cy);
+        // SCROLL_JITTER=px nudges the cursor once, like a hand resting on the mouse.
+        #[cfg(windows)]
+        if let Ok(px) = std::env::var("SCROLL_JITTER") {
+            let px: i32 = px.parse().unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                move_cursor(cx + px, cy + px);
+            });
+        }
+        let img = run_with(grab, |n| input.step(cx, cy, n), SETTLE_MS).unwrap();
         println!("stitched {}x{} in {} ms", img.width(), img.height(), t.elapsed().as_millis());
+        if let Ok(min) = std::env::var("SCROLL_MIN_HEIGHT") {
+            assert!(img.height() >= min.parse().unwrap(), "stopped early: {} rows", img.height());
+        }
         img.save(p[4]).unwrap();
     }
 
@@ -729,6 +766,14 @@ mod tests {
         assert_eq!(next_notches(400, 0.0), 1, "nothing measured yet");
         assert_eq!(next_notches(2000, 20.0), 15, "capped");
         assert_eq!(next_notches(100, 400.0), 1, "never below one notch");
+    }
+
+    #[test]
+    fn small_nudges_are_not_taking_over() {
+        assert!(!took_over(6, 6), "a resting hand");
+        assert!(!took_over(-40, 25));
+        assert!(took_over(120, 0), "a real move away");
+        assert!(took_over(0, -61));
     }
 
     #[test]

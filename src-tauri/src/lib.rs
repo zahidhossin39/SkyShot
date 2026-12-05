@@ -379,15 +379,7 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
             parked.set(Some((cx, cy, k)));
             input.move_cursor(cx, cy);
             // No "hands off" toast here: it slid into the area being captured and got stitched in.
-            let go_on = |n| {
-                if input.user_interrupted(cx, cy) {
-                    return false;
-                }
-                input.wheel(n);
-                std::thread::sleep(std::time::Duration::from_millis(60)); // let the scroll start
-                !input.user_interrupted(cx, cy)
-            };
-            scroll::run_with(grab, go_on, scroll::SETTLE_MS)
+            scroll::run_with(grab, |n| input.step(cx, cy, n), scroll::SETTLE_MS)
         })();
         // Put the cursor back, unless the user already took it.
         if let (Some(p), Some((cx, cy, k))) = (back, parked.get())
