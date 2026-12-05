@@ -210,8 +210,15 @@ fn fixed_bottom(prev: &[Strip], next: &[Strip]) -> usize {
         let anchored = n[h - run..].iter().any(|r| !r.1);
         if anchored { run } else { 0 }
     };
-    prev.iter().zip(next).map(strip_run).max().unwrap_or(0).min(h / 3)
+    let fixed = prev.iter().zip(next).map(strip_run).max().unwrap_or(0).min(h / 3);
+    // A sticky bar often casts a soft shadow onto the page above it (Gmail's Reply bar). Those
+    // rows change with the page, so they never match; hold them back too, or every step stitches
+    // a faint grey line in.
+    if fixed > 0 { (fixed + SHADOW_ROWS).min(h / 2) } else { 0 }
 }
+
+/// Rows above a fixed bar that may be its shadow (a Material shadow is ~8 px, 12 at 150%).
+const SHADOW_ROWS: usize = 16;
 
 /// True while a scrolling capture runs, so a new capture can't start on top of it.
 pub static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -349,32 +356,38 @@ impl Input {
         }
     }
 
-    pub fn user_interrupted(&self, x: i32, y: i32) -> bool {
+    /// Where the cursor is now.
+    pub fn cursor(&self) -> Option<(i32, i32)> {
         #[cfg(windows)]
         {
-            user_interrupted(x, y)
+            cursor()
         }
         #[cfg(not(windows))]
         {
             use enigo::Mouse;
-            if let Some(e) = self.enigo.borrow_mut().as_mut()
-                && let Ok((px, py)) = e.location()
-            {
-                return took_over(px - x, py - y);
-            }
-            false
+            self.enigo.borrow_mut().as_mut().and_then(|e| e.location().ok())
         }
     }
 
-    /// One scroll step with the cursor parked at (x, y). False once the user took over.
+    /// One scroll step over the area at (x, y). False once the user asked to stop (Esc or the
+    /// Stop button). Moving the mouse doesn't stop it (owner, 2026-12-06): the cursor visits the
+    /// area just long enough for the wheel to land there, then goes back to where the user has it.
     pub fn step(&self, x: i32, y: i32, notches: i32) -> bool {
-        if self.user_interrupted(x, y) {
+        if stop_requested() {
             return false;
         }
-        self.move_cursor(x, y); // undo a small nudge, so the wheel lands where it should
+        let user = self.cursor();
+        self.move_cursor(x, y);
         self.wheel(notches);
-        std::thread::sleep(std::time::Duration::from_millis(60)); // let the scroll start
-        !self.user_interrupted(x, y)
+        // The wheel goes to the window under the cursor when Windows handles it, a moment later.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        if let Some((ux, uy)) = user
+            && (ux, uy) != (x, y)
+        {
+            self.move_cursor(ux, uy);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30)); // let the scroll start
+        !stop_requested()
     }
 
     pub fn move_cursor(&self, x: i32, y: i32) {
@@ -388,29 +401,33 @@ impl Input {
     }
 }
 
-/// How far the cursor may drift from where it was parked before that counts as the user taking
-/// over. It was 4 px, and a hand resting on the mouse stopped captures before the first scroll.
-const TAKE_OVER_PX: i32 = 60;
+/// Set by the Stop button; cleared when a capture starts.
+pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn took_over(dx: i32, dy: i32) -> bool {
-    dx.abs() > TAKE_OVER_PX || dy.abs() > TAKE_OVER_PX
-}
-
-/// The user took over: moved the mouse well away from where we parked it, or pressed Esc.
-#[cfg(windows)]
-pub fn user_interrupted(x: i32, y: i32) -> bool {
-    use windows::Win32::{
-        Foundation::POINT,
-        UI::{Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE}, WindowsAndMessaging::GetCursorPos},
-    };
-    unsafe {
-        let mut p = POINT::default();
-        let moved = GetCursorPos(&mut p).is_ok() && took_over(p.x - x, p.y - y);
-        moved || GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000 != 0
+/// The user asked to stop: the Stop button, or Esc (Windows; elsewhere reading keys globally
+/// needs a permission, so the button is the way).
+fn stop_requested() -> bool {
+    if STOP.load(std::sync::atomic::Ordering::SeqCst) {
+        return true;
     }
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
+        if GetAsyncKeyState(VK_ESCAPE.0 as i32) as u16 & 0x8000 != 0 {
+            return true;
+        }
+    }
+    false
 }
 
-/// Wheel at the current cursor position (the caller parks the cursor once, then leaves it).
+#[cfg(windows)]
+fn cursor() -> Option<(i32, i32)> {
+    use windows::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut p = POINT::default();
+    unsafe { GetCursorPos(&mut p) }.ok().map(|_| (p.x, p.y))
+}
+
+/// Wheel at the current cursor position.
 #[cfg(windows)]
 pub fn wheel(notches: i32) {
     use windows::Win32::UI::{
@@ -471,7 +488,17 @@ mod tests {
         let n = |i: usize| p[i].parse::<u32>().unwrap();
         let (x, y, w, h) = (n(0), n(1), n(2), n(3));
         let mon = xcap::Monitor::all().unwrap().remove(0);
-        let grab = || Ok(image::imageops::crop_imm(&mon.capture_image().unwrap(), x, y, w, h).to_image());
+        // SCROLL_FRAMES=dir saves every grab, so a failure can be replayed offline.
+        let frames = std::env::var("SCROLL_FRAMES").ok();
+        let count = std::cell::Cell::new(0);
+        let grab = || {
+            let img = image::imageops::crop_imm(&mon.capture_image().unwrap(), x, y, w, h).to_image();
+            if let Some(d) = &frames {
+                img.save(format!("{d}/{:03}.png", count.get())).unwrap();
+                count.set(count.get() + 1);
+            }
+            Ok(img)
+        };
         let t = std::time::Instant::now();
         // Physical pixels, like the app (a test exe isn't DPI aware, so the cursor would land
         // elsewhere at 125/150% scaling).
@@ -662,6 +689,45 @@ mod tests {
         }
     }
 
+    /// Gmail: a sticky Reply bar casts a soft shadow onto the page just above it while there's
+    /// more to scroll. The shadowed rows change every frame (it's the page under them), so they
+    /// weren't counted as fixed, and each step stitched them in: faint grey lines down the image.
+    #[test]
+    fn shadow_above_a_fixed_bar_is_not_stitched_in() {
+        let whole = page_frame(0, 600, 0);
+        let bar = page_frame(9_000, 30, 0);
+        let frame = |offset: u32| {
+            RgbaImage::from_fn(20, 200, |x, y| {
+                let p = *whole.get_pixel(x, (offset + y).min(599));
+                match y {
+                    0..165 => p,
+                    165..170 if offset < 400 => {
+                        let k = (170 - y) as u16; // darker nearer the bar
+                        image::Rgba([0, 1, 2].map(|i| (p[i] as u16 * k / 6) as u8).into_iter().chain([255]).collect::<Vec<_>>().try_into().unwrap())
+                    }
+                    165..170 => p,
+                    _ => *bar.get_pixel(x, y - 170),
+                }
+            })
+        };
+        let offset = std::cell::Cell::new(0u32);
+        let img = run(
+            || Ok(frame(offset.get())),
+            |n| {
+                offset.set((offset.get() + 10 * n as u32).min(400));
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(img.height(), 600, "the page down to its last visible row (569), then the bar once");
+        for y in 0..600 {
+            for x in 0..20 {
+                let want = if y < 570 { *whole.get_pixel(x, y) } else { *bar.get_pixel(x, y - 570) };
+                assert_eq!(*img.get_pixel(x, y), want, "pixel {x},{y}");
+            }
+        }
+    }
+
     /// No fixed bar, but the page has a tall band of identical coloured rows (a banner, a code
     /// block background). As it scrolls past the bottom, its rows match at the same y and get
     /// mistaken for a fixed footer. Held-back rows are re-taken from the next frame, so the
@@ -766,14 +832,6 @@ mod tests {
         assert_eq!(next_notches(400, 0.0), 1, "nothing measured yet");
         assert_eq!(next_notches(2000, 20.0), 15, "capped");
         assert_eq!(next_notches(100, 400.0), 1, "never below one notch");
-    }
-
-    #[test]
-    fn small_nudges_are_not_taking_over() {
-        assert!(!took_over(6, 6), "a resting hand");
-        assert!(!took_over(-40, 25));
-        assert!(took_over(120, 0), "a real move away");
-        assert!(took_over(0, -61));
     }
 
     #[test]

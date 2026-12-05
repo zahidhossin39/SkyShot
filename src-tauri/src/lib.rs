@@ -363,6 +363,7 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
     }
     capture::close(&app);
     scroll::ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
+    scroll::STOP.store(false, std::sync::atomic::Ordering::SeqCst);
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(250)); // let the overlay disappear
         let back = app.cursor_position().ok();
@@ -372,7 +373,7 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
             let (mon, capture) = screens::grabber(&app, idx)?;
             let (mx, my) = (mon.x, mon.y);
             let grab = || capture().map(|img| image::imageops::crop_imm(&img, x, y, w, h).to_image());
-            // Park the cursor over the area once; if the user moves it (or presses Esc), stop.
+            // Each step points the wheel at the middle of the area. Esc or Stop ends it.
             // Cursor coordinates are points on macOS, pixels elsewhere.
             let k = mon.scale;
             let (cx, cy) = (mx + ((x + w / 2) as f64 / k) as i32, my + ((y + h / 2) as f64 / k) as i32);
@@ -381,9 +382,9 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
             // No "hands off" toast here: it slid into the area being captured and got stitched in.
             scroll::run_with(grab, |n| input.step(cx, cy, n), scroll::SETTLE_MS)
         })();
-        // Put the cursor back, unless the user already took it.
+        // Put the cursor back, unless the user already moved it somewhere else.
         if let (Some(p), Some((cx, cy, k))) = (back, parked.get())
-            && !input.user_interrupted(cx, cy) {
+            && input.cursor() == Some((cx, cy)) {
                 input.move_cursor((p.x / k) as i32, (p.y / k) as i32);
             }
         scroll::ACTIVE.store(false, std::sync::atomic::Ordering::SeqCst);
