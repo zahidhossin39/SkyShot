@@ -302,7 +302,14 @@ mod imp {
         let s = app.state::<AppState>().settings.lock().unwrap().clone();
         let dir = settings::rec_dir(app, &s);
         let Ok(entries) = std::fs::read_dir(&dir) else { return };
-        for part in entries.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".part.mp4")) {
+        // Listed up front: a recording started while a long leftover is being fixed adds its
+        // own part file, which must not be taken for a leftover.
+        let parts: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".part.mp4")).collect();
+        for part in parts {
+            let live = ACTIVE.lock().unwrap().as_ref().is_some_and(|a| recorder::part_path(&a.path) == part);
+            if live {
+                continue;
+            }
             match recorder::recover(&part) {
                 Ok(path) => {
                     crate::log!("[record] recovered {}", path.display());
