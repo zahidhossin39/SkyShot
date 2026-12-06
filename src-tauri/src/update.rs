@@ -51,6 +51,10 @@ pub async fn install_update(app: AppHandle, window: tauri::WebviewWindow) -> Res
     if !self_updating() {
         return crate::os::open(RELEASES);
     }
+    // The installer ends this process without the normal exit, which would cut the video.
+    if crate::record::active() {
+        return Err("Stop the recording first, then update".into());
+    }
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     let Some(update) = update else { return Err("Already up to date".into()) };
     let (mut done, mut last_pct) = (0u64, u64::MAX);
