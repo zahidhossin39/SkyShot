@@ -6,7 +6,8 @@ mod hotkeys;
 mod ocr;
 mod os;
 mod output;
-// pub: examples/rec_engine.rs drives it until the UI does (experiment).
+mod record;
+// pub: examples/rec_engine.rs drives the engine on its own (measurements, tests).
 pub mod recorder;
 #[cfg(target_os = "linux")]
 mod portal_keys;
@@ -36,6 +37,8 @@ pub enum Mode {
     Capture,
     /// Instant text grab: select -> OCR -> clipboard.
     Text,
+    /// Screen recording: select an area or click a window -> recording starts.
+    Record,
 }
 
 pub fn open_settings(app: &AppHandle) {
@@ -549,6 +552,107 @@ fn scroll_stop(window: WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+// ---------- recording commands ----------
+
+/// Record button / record mode in the capture screen: `x, y, w, h` in this overlay's monitor
+/// pixels. `clicked_window`: the selection is a window the user clicked, so that window is
+/// recorded itself (it stays in the video even when covered).
+#[tauri::command]
+fn record_start(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32, h: u32, clicked_window: bool) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Overlay])?;
+    let idx: usize = window.label().trim_start_matches("overlay-").parse().map_err(|_| "not an overlay")?;
+    capture::close(&app);
+    std::thread::spawn(move || {
+        // Let the overlay disappear first, or its fade-out is in the first frames.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if let Err(e) = record::start(&app, idx, (x, y, w, h), clicked_window) {
+            crate::log!("[record] couldn't start: {e}");
+            toast::error(&app, "Couldn't start recording", &e);
+        }
+    });
+    Ok(())
+}
+
+/// Pause / Resume on the recording bar (the notification card).
+#[tauri::command]
+fn record_pause(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Toast])?;
+    record::toggle_pause(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn record_stop(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Toast])?;
+    record::stop(&app);
+    Ok(())
+}
+
+/// The "Recording saved" card was clicked: show the video in its folder.
+#[tauri::command]
+fn record_reveal(window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Toast])?;
+    record::reveal_last()
+}
+
+/// What this PC can record (encoder, sizes, frame rates). Async: the first call loads every
+/// video encoder once.
+#[tauri::command]
+async fn record_caps(app: AppHandle, window: WebviewWindow) -> Result<record::RecordCaps, String> {
+    require_window(&window, &[WindowRole::Settings])?;
+    Ok(record::capabilities(&app))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordingSettings {
+    fps: u32,
+    quality: recorder::Quality,
+    max_height: u32,
+    mic: bool,
+    system_audio: bool,
+    cursor: bool,
+    constant_fps: bool,
+}
+
+#[tauri::command]
+fn set_recording(app: AppHandle, window: WebviewWindow, r: RecordingSettings) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
+    if r.fps > 240 || r.max_height > 8640 {
+        return Err("That frame rate or size is out of range".into());
+    }
+    settings::update(&app, |s| {
+        s.rec_fps = r.fps;
+        s.rec_quality = r.quality;
+        s.rec_max_height = r.max_height;
+        s.rec_mic = r.mic;
+        s.rec_system_audio = r.system_audio;
+        s.rec_cursor = r.cursor;
+        s.rec_constant_fps = r.constant_fps;
+    })?;
+    Ok(settings_view(&app))
+}
+
+#[tauri::command]
+async fn pick_rec_dir(app: AppHandle, window: WebviewWindow) -> Result<SettingsView, String> {
+    require_window(&window, &[WindowRole::Settings])?;
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app.dialog().file().blocking_pick_folder();
+    if let Some(dir) = picked.and_then(|p| p.into_path().ok()) {
+        settings::update(&app, |s| s.rec_dir = dir.display().to_string())?;
+    }
+    Ok(settings_view(&app))
+}
+
+#[tauri::command]
+fn open_rec_dir(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Settings])?;
+    let s = app.state::<AppState>().settings.lock().unwrap().clone();
+    let dir = settings::rec_dir(&app, &s);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    os::open(&dir.to_string_lossy())
+}
+
 // ---------- settings commands ----------
 
 #[derive(Serialize)]
@@ -579,10 +683,22 @@ struct SettingsView {
     tap_allowed: bool,
     /// "…ab12" for the saved key, or empty. The key itself never goes to the page.
     ai_key_hint: String,
+    hotkey_record: String,
+    record_active: bool,
+    rec_dir: String,
+    rec_fps: u32,
+    rec_quality: recorder::Quality,
+    rec_max_height: u32,
+    rec_mic: bool,
+    rec_system_audio: bool,
+    rec_cursor: bool,
+    rec_constant_fps: bool,
 }
 
 fn settings_view(app: &AppHandle) -> SettingsView {
     let s = app.state::<AppState>().settings.lock().unwrap().clone();
+    let rec_dir = settings::rec_dir(app, &s).display().to_string();
+    let record_active = hotkeys::is_active(app, "record", &s.hotkey_record);
     SettingsView {
         capture_active: hotkeys::is_active(app, "capture", &s.hotkey_capture),
         text_active: hotkeys::is_active(app, "text", &s.hotkey_text),
@@ -603,6 +719,16 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         tap_key: s.tap_key,
         tap_supported: tap_key::supported(),
         tap_allowed: tap_key::allowed(),
+        record_active,
+        rec_dir,
+        rec_fps: s.rec_fps,
+        rec_quality: s.rec_quality,
+        rec_max_height: s.rec_max_height,
+        rec_mic: s.rec_mic,
+        rec_system_audio: s.rec_system_audio,
+        rec_cursor: s.rec_cursor,
+        rec_constant_fps: s.rec_constant_fps,
+        hotkey_record: s.hotkey_record,
         hotkey_capture: s.hotkey_capture,
         hotkey_text: s.hotkey_text,
     }
@@ -669,6 +795,7 @@ fn reset_hotkeys(app: AppHandle, window: WebviewWindow) -> Result<SettingsView, 
     let _s = settings::update(&app, |s| {
         s.hotkey_capture = d.hotkey_capture;
         s.hotkey_text = d.hotkey_text;
+        s.hotkey_record = d.hotkey_record;
         s.wayland_shortcuts_declined = false;
     })?;
     #[cfg(target_os = "linux")]
@@ -989,11 +1116,18 @@ pub fn run() {
     tauri::Builder::default()
         // Must be first: a second launch forwards its args here instead of starting again.
         // `--capture` / `--text` let other tools (or tests) trigger a capture; `--close` ends it.
+        // `--record` works like the record hotkey: opens the picker, or stops a recording.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             if argv.iter().any(|a| a == "--capture") {
                 capture::start(app, Mode::Capture);
             } else if argv.iter().any(|a| a == "--text") {
                 capture::start(app, Mode::Text);
+            } else if argv.iter().any(|a| a == "--record") {
+                if record::active() {
+                    record::stop(app);
+                } else {
+                    capture::start(app, Mode::Record);
+                }
             } else if argv.iter().any(|a| a == "--close") {
                 capture::close(app);
             } else {
@@ -1087,6 +1221,9 @@ pub fn run() {
             tap_key::set(handle, &app.state::<AppState>().settings.lock().unwrap().tap_key.clone());
             capture::warm_up(handle);
             toast::create(handle);
+            // Recordings cut off by a crash or power cut are saved now (record.rs).
+            let h = handle.clone();
+            std::thread::spawn(move || record::recover_leftovers(&h));
             update::check_on_start(handle);
             // Retention also runs on start, so shots expire even without new captures.
             let h = handle.clone();
@@ -1133,6 +1270,14 @@ pub fn run() {
             open_history_window,
             toast_hide,
             scroll_stop,
+            record_start,
+            record_pause,
+            record_stop,
+            record_reveal,
+            record_caps,
+            set_recording,
+            pick_rec_dir,
+            open_rec_dir,
             set_history_days,
             get_settings,
             pause_hotkeys,
@@ -1150,6 +1295,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, event| {
+            // Quitting mid-recording still leaves a finished video.
+            if let RunEvent::Exit = event {
+                record::finish_now();
+            }
             // Keep running in the tray when the settings window closes.
             // `app.exit(0)` from the tray menu has a code, so it still quits.
             if let RunEvent::ExitRequested { api, code: None, .. } = event {

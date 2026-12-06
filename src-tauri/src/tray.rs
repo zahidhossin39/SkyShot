@@ -5,9 +5,13 @@ use tauri::{
     AppHandle, Manager,
 };
 
+/// The Record item; its text flips to Stop while recording.
+static RECORD_ITEM: std::sync::Mutex<Option<MenuItem<tauri::Wry>>> = std::sync::Mutex::new(None);
+
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let capture_i = MenuItem::with_id(app, "capture", "Capture region", true, None::<&str>)?;
     let text_i = MenuItem::with_id(app, "text", "Grab text", true, None::<&str>)?;
+    let record_i = MenuItem::with_id(app, "record", "Record screen", true, None::<&str>)?;
     let pin_i = CheckMenuItem::with_id(app, "pinning", "Pin shots to shelf", true, crate::shelf::pinning(app), None::<&str>)?;
     let history_i = MenuItem::with_id(app, "history", "History…", true, None::<&str>)?;
     let settings_i = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
@@ -17,6 +21,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         &[
             &capture_i,
             &text_i,
+            &record_i,
             &pin_i,
             &PredefinedMenuItem::separator(app)?,
             &history_i,
@@ -26,6 +31,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     )?;
     *app.state::<AppState>().pin_item.lock().unwrap() = Some(pin_i);
     *app.state::<AppState>().tray_items.lock().unwrap() = Some((capture_i, text_i));
+    *RECORD_ITEM.lock().unwrap() = Some(record_i);
     refresh_labels(app);
 
     // The "hidden icon" (src-tauri/icons/tray.png, 64x64): the stars alone on transparency,
@@ -39,6 +45,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "capture" => capture::start(app, Mode::Capture),
             "text" => capture::start(app, Mode::Text),
+            "record" if crate::record::active() => crate::record::stop(app),
+            "record" => capture::start(app, Mode::Record),
             "pinning" => crate::shelf::set_pinning(app, !crate::shelf::pinning(app)),
             "history" => crate::open_history(app),
             "settings" => crate::open_settings(app),
@@ -105,6 +113,10 @@ pub fn refresh_labels(app: &AppHandle) {
     if let Some((capture_i, text_i)) = state.tray_items.lock().unwrap().as_ref() {
         update_shortcut_item(capture_i, "Capture region", "capture", &settings.hotkey_capture);
         update_shortcut_item(text_i, "Grab text", "text", &settings.hotkey_text);
+    }
+    if let Some(record_i) = RECORD_ITEM.lock().unwrap().as_ref() {
+        let base = if crate::record::active() { "Stop recording" } else { "Record screen" };
+        update_shortcut_item(record_i, base, "record", &settings.hotkey_record);
     }
 }
 

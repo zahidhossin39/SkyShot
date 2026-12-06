@@ -1,8 +1,9 @@
 <!doctype html>
 <!-- Browser mock of the notification card: fakes Tauri and loads the real toast.html markup +
      src/toast.ts at the window's real size (384x112). Open http://localhost:1430/dev/mock-toast.html.
-     window.__emit("toast", { kind, title, body, stoppable, thumb }) shows a card;
-     window.__calls logs invoke() commands (toast_hide, scroll_stop, open_history_window). -->
+     window.__emit("toast", { kind, title, body, stoppable, thumb, paused, reveal }) shows a card
+     (kind "recording" = the recording bar); window.__calls logs invoke() commands (toast_hide,
+     scroll_stop, record_stop, record_pause, record_reveal, open_history_window). -->
 <html lang="en">
   <head>
     <meta charset="UTF-8" />

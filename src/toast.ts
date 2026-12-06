@@ -1,16 +1,20 @@
 // Sky Shot's notification card. Rust (toast.rs) shows the window and sends a "toast" event;
 // this page fills the card, animates it, and hides itself after a while (paused on hover).
-// Progress cards (scrolling capture) stay up until replaced.
+// Progress cards (scrolling capture) and the recording bar stay up until replaced.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 type Toast = {
-  kind: "progress" | "done" | "info" | "error";
+  kind: "progress" | "done" | "info" | "error" | "recording";
   title: string;
   body: string;
   stoppable: boolean;
   thumb: string | null;
+  /** Recording bar: paused (the button says Resume). */
+  paused: boolean;
+  /** Done card for a video: click shows it in its folder instead of opening History. */
+  reveal: boolean;
 };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -20,13 +24,15 @@ const body = $("body");
 const thumb = $<HTMLImageElement>("thumb");
 const stop = $<HTMLButtonElement>("stop");
 const open = $<HTMLButtonElement>("open");
+const pause = $<HTMLButtonElement>("pause");
 
 /** How long each kind stays up, ms. */
-const STAY_MS: Record<Toast["kind"], number> = { progress: 0, done: 5000, info: 4500, error: 8000 };
+const STAY_MS: Record<Toast["kind"], number> = { progress: 0, recording: 0, done: 5000, info: 4500, error: 8000 };
 
 let timer = 0;
 let hovered = false;
 let kind: Toast["kind"] = "info";
+let reveal = false;
 
 function syncTheme() {
   let t: string | null = null;
@@ -63,17 +69,26 @@ function show(t: Toast) {
   syncTheme();
   const fresh = card.hidden || card.classList.contains("leaving");
   card.classList.remove("leaving");
+  const wasStopping = kind === t.kind && stop.disabled;
   kind = t.kind;
+  reveal = t.reveal;
   card.dataset.kind = t.kind;
+  card.toggleAttribute("data-paused", t.kind === "recording" && t.paused);
   title.textContent = t.title;
   body.textContent = t.body;
   body.title = t.body;
   thumb.hidden = !t.thumb;
   if (t.thumb) thumb.src = t.thumb;
   stop.hidden = !t.stoppable;
-  stop.disabled = false;
-  stop.textContent = "Stop";
+  // The recording bar updates twice a second: keep a pressed Stop pressed.
+  if (!wasStopping) {
+    stop.disabled = false;
+    stop.textContent = "Stop";
+  }
+  pause.hidden = t.kind !== "recording";
+  pause.textContent = t.paused ? "Resume" : "Pause";
   open.hidden = t.kind !== "done";
+  open.textContent = t.reveal ? "Show" : "Open";
   if (fresh) {
     card.hidden = false;
     // Restart the entrance animation for a card that was gone.
@@ -100,10 +115,15 @@ stop.addEventListener("click", (e) => {
   e.stopPropagation();
   stop.disabled = true;
   stop.textContent = "Stopping…";
-  void invoke("scroll_stop");
+  void invoke(kind === "recording" ? "record_stop" : "scroll_stop");
+});
+pause.addEventListener("click", (e) => {
+  e.stopPropagation();
+  void invoke("record_pause");
 });
 const openHistory = () => {
-  void invoke("open_history_window");
+  // A video's card shows the file in its folder; a screenshot's opens History.
+  void invoke(reveal ? "record_reveal" : "open_history_window");
   leave();
 };
 open.addEventListener("click", (e) => {

@@ -17,10 +17,11 @@ const WIN_H: f64 = 112.0;
 /// Gap from the work area's edge (above the taskbar), logical px.
 const MARGIN: f64 = 12.0;
 
-#[derive(Clone, Serialize, Debug, PartialEq)]
+#[derive(Clone, Serialize, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Toast {
-    /// "progress" (spinner, stays up), "done" (tick), "info", "error".
+    /// "progress" (spinner, stays up), "done" (tick), "info", "error", "recording" (the
+    /// Stop / Pause bar of a screen recording, stays up).
     pub kind: &'static str,
     pub title: String,
     pub body: String,
@@ -28,6 +29,10 @@ pub struct Toast {
     pub stoppable: bool,
     /// Small PNG preview as a data: URL.
     pub thumb: Option<String>,
+    /// Recording bar: whether it's paused (the button then says Resume).
+    pub paused: bool,
+    /// Done card for a video: clicking it shows the file in its folder (not History).
+    pub reveal: bool,
 }
 
 /// Pre-create the hidden window (setup runs on the main thread; building windows from other
@@ -95,19 +100,19 @@ pub fn hide(app: &AppHandle) {
 }
 
 pub fn info(app: &AppHandle, title: &str, body: &str) {
-    show(app, Toast { kind: "info", title: title.into(), body: body.into(), stoppable: false, thumb: None });
+    show(app, Toast { kind: "info", title: title.into(), body: body.into(), stoppable: false, ..Default::default() });
 }
 
 pub fn error(app: &AppHandle, title: &str, body: &str) {
-    show(app, Toast { kind: "error", title: title.into(), body: body.into(), stoppable: false, thumb: None });
+    show(app, Toast { kind: "error", title: title.into(), body: body.into(), ..Default::default() });
 }
 
 pub fn progress(app: &AppHandle, title: &str, body: &str, stoppable: bool) {
-    show(app, Toast { kind: "progress", title: title.into(), body: body.into(), stoppable, thumb: None });
+    show(app, Toast { kind: "progress", title: title.into(), body: body.into(), stoppable, ..Default::default() });
 }
 
 pub fn done(app: &AppHandle, title: &str, body: &str, thumb: Option<String>) {
-    show(app, Toast { kind: "done", title: title.into(), body: body.into(), stoppable: false, thumb });
+    show(app, Toast { kind: "done", title: title.into(), body: body.into(), thumb, ..Default::default() });
 }
 
 /// A small preview for the card: the top of the image, 2x the card's 56 px slot so it stays sharp.

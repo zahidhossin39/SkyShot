@@ -16,6 +16,13 @@
         wayland: false, prtscConflict: false, prtscOffer: false, saveDir: "C:/Users/me/Pictures/Screenshots",
         saveDirIsDefault: true, autostart: true, historyDays: 30, aiProvider: "claude", aiKeyHint: "",
         tapKey: "", tapSupported: true, tapAllowed: true,
+        hotkeyRecord: "Ctrl+Alt+KeyR", recordActive: true, recDir: "C:/Users/me/Videos/Sky Shot",
+        recFps: 0, recQuality: "Standard", recMaxHeight: 0, recMic: true, recSystemAudio: true, recCursor: true, recConstantFps: true,
+      };
+      // What record_caps returns: the owner's laptop as probed (Intel UHD 620). window.__caps overrides.
+      window.__caps = {
+        supported: true, encoder: "Intel® Quick Sync Video H.264 Encoder MFT", hardware: true, max: [4096, 2304],
+        screen: [1920, 1080, 60], heights: [1080, 720], fps: [30, 60], plan: [1920, 1080, 60, 8.7], dir: "C:/Users/me/Videos/Sky Shot",
       };
       window.__view = (v) => Object.assign(view, v);
       window.__emit = (event, payload) => (listeners[event] || []).forEach((id) => window[`_${id}`]({ event, payload, id: 0 }));
@@ -39,6 +46,11 @@
           }
           if (cmd === "install_update") return new Promise((r) => (window.__install = r));
           if (cmd === "get_pinning") return false;
+          if (cmd === "record_caps") return window.__caps;
+          if (cmd === "set_recording") {
+            const r = args.r;
+            return Object.assign(view, { recFps: r.fps, recQuality: r.quality, recMaxHeight: r.maxHeight, recMic: r.mic, recSystemAudio: r.systemAudio, recCursor: r.cursor, recConstantFps: r.constantFps });
+          }
           return null;
         },
       };

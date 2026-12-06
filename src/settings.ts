@@ -5,7 +5,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { pretty as prettyKeys, step } from "./hotkey-record";
 import { primaryModLabel } from "./platform";
 
-type Action = "capture" | "text";
+type Action = "capture" | "text" | "record";
 type SettingsView = {
   hotkeyCapture: string;
   hotkeyText: string;
@@ -26,6 +26,16 @@ type SettingsView = {
   tapKey: string;
   tapSupported: boolean;
   tapAllowed: boolean;
+  hotkeyRecord: string;
+  recordActive: boolean;
+  recDir: string;
+  recFps: number;
+  recQuality: "Low" | "Standard" | "High" | "Max";
+  recMaxHeight: number;
+  recMic: boolean;
+  recSystemAudio: boolean;
+  recCursor: boolean;
+  recConstantFps: boolean;
 };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -70,7 +80,7 @@ function render(v: SettingsView) {
   current = v;
   buttons.forEach((b) => {
     const action = b.dataset.action as Action;
-    keycaps(b, pretty(action === "capture" ? v.hotkeyCapture : v.hotkeyText));
+    keycaps(b, pretty(action === "capture" ? v.hotkeyCapture : action === "record" ? v.hotkeyRecord : v.hotkeyText));
     b.classList.remove("recording");
   });
   setStatus(
@@ -97,6 +107,8 @@ function render(v: SettingsView) {
         }
       : undefined,
   );
+  setStatus($("record-status"), v.recordActive);
+  renderRecording(v);
   $("prtsc-conflict").hidden = !v.prtscConflict;
   $("use-prtsc").hidden = !v.prtscOffer;
   renderTap(v);
@@ -351,6 +363,122 @@ $("reset-hotkeys").addEventListener("click", async () => {
     showError(String(err));
   }
 });
+
+// ---------------------------------------------------------------- recording
+
+type RecordCaps = {
+  supported: boolean;
+  encoder: string;
+  hardware: boolean;
+  max: [number, number];
+  screen: [number, number, number];
+  heights: number[];
+  fps: number[];
+  plan: [number, number, number, number] | null;
+  dir: string;
+};
+
+/** Recording is Windows-only for now: elsewhere the row, key and page say so or hide. */
+const CAN_RECORD = WINDOWS;
+$("record-row").hidden = !CAN_RECORD;
+$("record-key").hidden = !CAN_RECORD;
+let caps: RecordCaps | null = null;
+
+/** "Intel® Quick Sync Video H.264 Encoder MFT" -> "Intel® Quick Sync Video H.264". */
+const encoderName = (n: string) => n.replace(/\s*(Encoder\s*)?MFT$/i, "").replace(/\s*Encoder$/i, "");
+
+function fillSelect(sel: HTMLSelectElement, options: [string, string][], value: string) {
+  sel.replaceChildren(...options.map(([v, label]) => new Option(label, v)));
+  // A value from settings.json that this PC no longer offers still shows (and still works).
+  if (!options.some(([v]) => v === value)) sel.add(new Option(value === "0" ? "Auto" : value, value));
+  sel.value = value;
+}
+
+function renderRecording(v: SettingsView) {
+  $("rec-dir").textContent = v.recDir;
+  $("rec-dir").title = v.recDir;
+  $<HTMLInputElement>("rec-mic").checked = v.recMic;
+  $<HTMLInputElement>("rec-sound").checked = v.recSystemAudio;
+  $<HTMLInputElement>("rec-cursor").checked = v.recCursor;
+  $<HTMLInputElement>("rec-cfr").checked = v.recConstantFps;
+  $<HTMLSelectElement>("rec-quality").value = v.recQuality;
+  if (!caps) return;
+  const [sw, sh, hz] = caps.screen;
+  fillSelect(
+    $<HTMLSelectElement>("rec-height"),
+    caps.heights.map((h, i) => [i === 0 ? "0" : String(h), i === 0 ? `Native (${Math.round((sw * h) / sh)}×${h})` : `${h}p`]),
+    String(v.recMaxHeight),
+  );
+  fillSelect(
+    $<HTMLSelectElement>("rec-fps"),
+    [["0", `Auto (${caps.hardware ? Math.min(60, hz || 60) : 30})`], ...caps.fps.map((f): [string, string] => [String(f), `${f} fps`])],
+    String(v.recFps),
+  );
+  if (caps.plan) {
+    const [w, h, fps, mbps] = caps.plan;
+    const perMin = Math.round((mbps * 60) / 8);
+    $("rec-plan").textContent = `Your screen records at ${w}×${h}, ${fps} fps, about ${mbps} Mbps (up to ${perMin} MB a minute while things move; less when still).`;
+  }
+}
+
+async function loadCaps() {
+  if (!CAN_RECORD) {
+    $("rec-unsupported").hidden = false;
+    $("rec-settings").hidden = true;
+    return;
+  }
+  try {
+    caps = await invoke<RecordCaps>("record_caps");
+  } catch (err) {
+    $("rec-device").textContent = String(err);
+    return;
+  }
+  if (!caps.supported) {
+    $("rec-device").textContent = "No video encoder found on this PC.";
+    return;
+  }
+  const [mw, mh] = caps.max;
+  $("rec-device").textContent = `${encoderName(caps.encoder)} (${caps.hardware ? "graphics chip: light on the CPU" : "on the CPU: kept to 1080p 30 fps"}), up to ${mw}×${mh}`;
+  if (current) renderRecording(current);
+}
+
+async function saveRecording() {
+  try {
+    render(
+      await invoke<SettingsView>("set_recording", {
+        r: {
+          fps: Number($<HTMLSelectElement>("rec-fps").value),
+          quality: $<HTMLSelectElement>("rec-quality").value,
+          maxHeight: Number($<HTMLSelectElement>("rec-height").value),
+          mic: $<HTMLInputElement>("rec-mic").checked,
+          systemAudio: $<HTMLInputElement>("rec-sound").checked,
+          cursor: $<HTMLInputElement>("rec-cursor").checked,
+          constantFps: $<HTMLInputElement>("rec-cfr").checked,
+        },
+      }),
+    );
+    await loadCaps(); // the summary line follows the new settings
+  } catch (err) {
+    showBanner(String(err));
+    if (current) renderRecording(current);
+  }
+}
+for (const id of ["rec-height", "rec-fps", "rec-quality", "rec-mic", "rec-sound", "rec-cursor", "rec-cfr"]) {
+  $(id).addEventListener("change", () => void saveRecording());
+}
+$("open-rec-dir").addEventListener("click", () => {
+  showBanner("");
+  void invoke("open_rec_dir").catch((err) => showBanner(String(err)));
+});
+$("change-rec-dir").addEventListener("click", async () => {
+  showBanner("");
+  try {
+    render(await invoke<SettingsView>("pick_rec_dir"));
+  } catch (err) {
+    showBanner(String(err));
+  }
+});
+void loadCaps();
 
 // ---------------------------------------------------------------- saving & general
 

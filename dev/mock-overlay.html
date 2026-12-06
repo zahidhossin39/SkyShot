@@ -2,7 +2,8 @@
 <!-- The capture overlay in a normal browser, with Tauri and the WebView2 shared-buffer frame
      faked. Open http://localhost:1430/dev/mock-overlay.html with the dev server up.
      The markup is fetched from /overlay.html, so this page never goes stale.
-     `await window.__ready` resolves once the frozen frame is on screen. -->
+     `await window.__ready` resolves once the frozen frame is on screen. ?mode=record opens the
+     record picker; window.__args[cmd] holds each command's last arguments. -->
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
@@ -39,7 +40,10 @@
             window.__pinning = args.enabled;
             return null;
           }
-          if (cmd === "overlay_pending") return { mode: "capture", width: W, height: H };
+          (window.__args ||= {})[cmd] = args; // last arguments per command
+          // ?mode=record (or text) opens in that mode. One fake window to click: [100,100,400,300].
+          if (cmd === "overlay_pending")
+            return { mode: new URLSearchParams(location.search).get("mode") || "capture", width: W, height: H, windows: [[100, 100, 400, 300]] };
           if (cmd === "overlay_frame") {
             setTimeout(() => {
               const ev = new Event("sharedbufferreceived");

@@ -27,6 +27,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" /></svg>
           Saving
         </button>
+        <button data-page="recording" id="nav-recording">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="3.5" /></svg>
+          Recording
+        </button>
         <button data-page="history">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5" /><path d="M4 4.5v4h4M12 8v4.5l3 1.8" /></svg>
           History
@@ -95,6 +99,14 @@
             </div>
             <button class="hotkey" data-action="text" aria-label="Change the text grab shortcut"></button>
           </div>
+          <div class="row" id="record-row">
+            <div class="row-text">
+              <div class="label">Record the screen <button class="info" type="button" aria-expanded="false" aria-controls="info-record" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></div>
+              <div class="status" id="record-status"></div>
+              <p class="info-text" id="info-record" hidden>Drag an area, click a window or press Enter for the whole screen, and recording starts. A small card at the bottom right has Pause and Stop (it never shows in the video). Press the shortcut again to stop. The video is saved and copied, ready to paste.</p>
+            </div>
+            <button class="hotkey" data-action="record" aria-label="Change the record shortcut"></button>
+          </div>
           <div class="row">
             <div class="row-text grow">
               <div class="label">Double-tap to capture <button class="info" type="button" aria-expanded="false" aria-controls="info-tap" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></div>
@@ -132,6 +144,7 @@
           <div><dt><kbd data-mod>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Undo</dd></div>
           <div><dt><kbd>F</kbd></dt><dd>Pinning on/off: shots also go on the shelf</dd></div>
           <div><dt><kbd>L</kbd></dt><dd>Scrolling capture</dd></div>
+          <div id="record-key"><dt><kbd>M</kbd></dt><dd>Record the selection as a video</dd></div>
           <div><dt><kbd>Enter</kbd></dt><dd>Save and copy</dd></div>
           <div><dt><kbd data-mod>Ctrl</kbd> <kbd>S</kbd></dt><dd>Save as… (and copy)</dd></div>
         </dl>
@@ -156,6 +169,95 @@
           </div>
         </div>
         <button class="link" id="reset-dir" hidden>Use the default folder</button>
+      </section>
+
+      <!-- ---------------------------------------------------------- recording -->
+      <section class="page" data-page="recording" hidden>
+        <header>
+          <h1>Recording</h1>
+          <p>Screen videos for tutorials and bug reports. Light on your PC: the graphics chip does the work, so heavy apps keep their speed.</p>
+        </header>
+        <p class="hint" id="rec-unsupported" hidden>Screen recording is Windows-only for now. macOS and Linux come later.</p>
+        <div id="rec-settings">
+          <div class="group">
+            <div class="row">
+              <div class="row-text grow">
+                <div class="label">This PC</div>
+                <div class="hint" id="rec-device">Checking what this PC can record…</div>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-text grow">
+                <div class="label">Resolution <button class="info" type="button" aria-expanded="false" aria-controls="info-rec-res" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></div>
+                <div class="hint" id="rec-plan"></div>
+                <p class="info-text" id="info-rec-res" hidden>Native records every pixel of what you select: sharpest text, best for YouTube (it makes the lower qualities itself). Pick a smaller size for lighter files. The list only offers what this PC's video encoder can do.</p>
+              </div>
+              <select id="rec-height" aria-label="Resolution"></select>
+            </div>
+            <div class="row">
+              <div class="row-text grow">
+                <div class="label">Frame rate</div>
+                <div class="hint">60 for smooth scrolling and games, 30 for lighter files. Never above your screen's refresh rate.</div>
+              </div>
+              <select id="rec-fps" aria-label="Frame rate"></select>
+            </div>
+            <div class="row">
+              <div class="row-text grow">
+                <div class="label">Quality</div>
+                <div class="hint">Higher keeps fine text crisp while things move, in bigger files.</div>
+              </div>
+              <select id="rec-quality" aria-label="Quality">
+                <option value="Low">Low</option>
+                <option value="Standard">Standard</option>
+                <option value="High">High</option>
+                <option value="Max">Max</option>
+              </select>
+            </div>
+          </div>
+          <div class="group">
+            <label class="row">
+              <span class="row-text grow">
+                <span class="label">Microphone</span>
+                <span class="hint">Your voice, from the default microphone in Windows sound settings.</span>
+              </span>
+              <input type="checkbox" role="switch" class="switch" id="rec-mic" />
+            </label>
+            <label class="row">
+              <span class="row-text grow">
+                <span class="label">PC sound</span>
+                <span class="hint">What plays through your speakers or headphones. With the mic on too, the video gets three audio tracks (both, mic, PC sound) so an editor can balance them.</span>
+              </span>
+              <input type="checkbox" role="switch" class="switch" id="rec-sound" />
+            </label>
+            <label class="row">
+              <span class="row-text grow">
+                <span class="label">Mouse pointer</span>
+                <span class="hint">Show the pointer in the video.</span>
+              </span>
+              <input type="checkbox" role="switch" class="switch" id="rec-cursor" />
+            </label>
+            <label class="row">
+              <span class="row-text grow">
+                <span class="label">For video editors <button class="info" type="button" aria-expanded="false" aria-controls="info-rec-cfr" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></span>
+                <span class="hint">Steady frame rate, so Premiere, DaVinci Resolve and others stay in sync.</span>
+                <span class="info-text" id="info-rec-cfr" hidden>When the screen doesn't change, the last frame is repeated so every second has the same number of frames, which editors expect. Off: nothing is written while the screen is still, which is lighter and makes smaller files; players and YouTube handle that fine.</span>
+              </span>
+              <input type="checkbox" role="switch" class="switch" id="rec-cfr" />
+            </label>
+          </div>
+          <div class="group">
+            <div class="row">
+              <div class="row-text grow">
+                <div class="label">Save folder</div>
+                <div class="path" id="rec-dir"></div>
+              </div>
+              <div class="btns">
+                <button class="btn" id="open-rec-dir">Open</button>
+                <button class="btn" id="change-rec-dir">Change…</button>
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- ---------------------------------------------------------- history -->

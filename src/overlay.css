@@ -382,6 +382,12 @@ button svg {
   stroke-linejoin: round;
 }
 
+/* Record button: a solid red dot in the ring, the universal record sign. */
+button svg .rec-dot {
+  fill: #e5484d;
+  stroke: none;
+}
+
 button svg .fill {
   fill: currentColor;
 }

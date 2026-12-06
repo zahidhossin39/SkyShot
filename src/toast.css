@@ -133,6 +133,28 @@ body {
     transform: scale(0.6);
   }
 }
+/* Recording: a red dot that breathes; still (grey) while paused. */
+#card[data-kind="recording"] #badge {
+  display: block;
+  width: 16px;
+  height: 16px;
+  right: -2px;
+  bottom: -2px;
+  background: var(--rec);
+  animation: breathe 1.6s ease-in-out infinite;
+}
+#card[data-kind="recording"][data-paused] #badge {
+  background: var(--md-sys-color-outline);
+  animation: none;
+}
+#card {
+  --rec: #e5484d;
+}
+@keyframes breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
 
 /* ---- text ---- */
 #text {
@@ -149,6 +171,7 @@ body {
   font-size: 14px;
   line-height: 20px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums; /* the recording timer doesn't jitter */
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -179,7 +202,8 @@ body {
   border-radius: var(--md-sys-shape-corner-full);
 }
 #stop,
-#open {
+#open,
+#pause {
   align-self: center;
   height: 32px;
   padding: 0 14px;
@@ -188,8 +212,17 @@ body {
   color: var(--md-sys-color-on-secondary-container);
 }
 #stop:hover,
-#open:hover {
+#open:hover,
+#pause:hover {
   background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 10%, var(--md-sys-color-secondary-container));
+}
+/* While recording, Stop is the main action: the recording colour. */
+#card[data-kind="recording"] #stop {
+  background: var(--rec);
+  color: #fff;
+}
+#card[data-kind="recording"] #stop:hover {
+  background: color-mix(in srgb, #000 12%, var(--rec));
 }
 #close {
   width: 24px;
@@ -209,7 +242,8 @@ body {
 #close:hover {
   background: var(--hover);
 }
-#card[data-kind="progress"] #close {
+#card[data-kind="progress"] #close,
+#card[data-kind="recording"] #close {
   display: none;
 }
 
@@ -254,6 +288,9 @@ body {
   }
   #card[data-kind="progress"] #ring {
     animation-duration: 3s;
+  }
+  #card[data-kind="recording"] #badge {
+    animation: none;
   }
   #bar::before {
     animation-duration: 3s;

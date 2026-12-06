@@ -67,6 +67,13 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
         capture::start(app, Mode::Capture);
     } else if parse(&settings.hotkey_text).ok().as_ref() == Some(shortcut) {
         capture::start(app, Mode::Text);
+    } else if parse(&settings.hotkey_record).ok().as_ref() == Some(shortcut) {
+        // Same key starts (picker in record mode) and stops.
+        if crate::record::active() {
+            crate::record::stop(app);
+        } else {
+            capture::start(app, Mode::Record);
+        }
     }
 }
 
@@ -93,7 +100,7 @@ pub fn register_all(app: &AppHandle) {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     let settings = state.settings.lock().unwrap().clone();
-    for accel in [&settings.hotkey_capture, &settings.hotkey_text] {
+    for accel in [&settings.hotkey_capture, &settings.hotkey_text, &settings.hotkey_record] {
         if let Ok(sc) = parse(accel)
             && let Err(e) = gs.register(sc) {
                 crate::log!("[hotkeys] could not register {accel}: {e}");
@@ -142,13 +149,14 @@ pub fn set(app: &AppHandle, action: &str, accel: &str) -> Result<(), String> {
     let new = validate(accel)?;
     let state = app.state::<AppState>();
     let settings = state.settings.lock().unwrap().clone();
-    let other = match action {
-        "capture" => &settings.hotkey_text,
-        "text" => &settings.hotkey_capture,
+    let others: [&String; 2] = match action {
+        "capture" => [&settings.hotkey_text, &settings.hotkey_record],
+        "text" => [&settings.hotkey_capture, &settings.hotkey_record],
+        "record" => [&settings.hotkey_capture, &settings.hotkey_text],
         _ => return Err(format!("Unknown action {action}")),
     };
-    if parse(other).ok() == Some(new) {
-        return Err("That shortcut is already used for the other action.".into());
+    if others.iter().any(|o| parse(o).ok() == Some(new)) {
+        return Err("That shortcut is already used for another action.".into());
     }
 
     // Test-register (X11/Windows/macOS). On Wayland the desktop decides when binding.
@@ -165,6 +173,7 @@ pub fn set(app: &AppHandle, action: &str, accel: &str) -> Result<(), String> {
     let _s = crate::settings::update(app, |s| {
         match action {
             "capture" => s.hotkey_capture = accel.to_string(),
+            "record" => s.hotkey_record = accel.to_string(),
             _ => s.hotkey_text = accel.to_string(),
         }
         s.wayland_shortcuts_declined = false;

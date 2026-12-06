@@ -24,6 +24,27 @@ pub struct Settings {
     pub tap_key: String,
     /// True when the user cancelled the Wayland GlobalShortcuts portal prompt.
     pub wayland_shortcuts_declined: bool,
+    /// Screen recording (record.rs). The hotkey opens the area picker in record mode.
+    pub hotkey_record: String,
+    /// Empty = Videos\Sky Shot.
+    pub rec_dir: String,
+    /// 0 = auto (60 on a GPU encoder, 30 on the CPU), capped at the monitor's refresh rate.
+    pub rec_fps: u32,
+    pub rec_quality: crate::recorder::Quality,
+    /// Record at most this tall (aspect kept). 0 = native size.
+    pub rec_max_height: u32,
+    pub rec_mic: bool,
+    pub rec_system_audio: bool,
+    pub rec_cursor: bool,
+    /// Repeat the last frame while nothing changes, so editors (Premiere, Resolve) stay in
+    /// sync. Off = lighter and smaller files, fine for players and YouTube.
+    pub rec_constant_fps: bool,
+}
+
+/// Record hotkey: Ctrl+Alt+R (Option+R on a Mac). Not Ctrl+Shift+R (browsers' hard reload,
+/// which a global hotkey would steal) nor Win+Alt+R (Game Bar's record).
+pub fn default_record_hotkey(mac: bool) -> &'static str {
+    if mac { "Alt+KeyR" } else { "Ctrl+Alt+KeyR" }
 }
 
 /// Default hotkeys, as short as each system allows:
@@ -79,7 +100,29 @@ impl Default for Settings {
             shelf_side: crate::shelf::Side::Left,
             tap_key: String::new(),
             wayland_shortcuts_declined: false,
+            hotkey_record: default_record_hotkey(cfg!(target_os = "macos")).into(),
+            rec_dir: String::new(),
+            rec_fps: 0,
+            rec_quality: crate::recorder::Quality::Standard,
+            rec_max_height: 0,
+            // Tutorials: your voice and the app's sound, both on.
+            rec_mic: true,
+            rec_system_audio: true,
+            rec_cursor: true,
+            rec_constant_fps: true,
         }
+    }
+}
+
+/// Folder recordings are saved to, resolving the default when unset.
+pub fn rec_dir(app: &AppHandle, settings: &Settings) -> PathBuf {
+    if settings.rec_dir.is_empty() {
+        app.path()
+            .video_dir()
+            .unwrap_or_else(|_| app.path().home_dir().unwrap_or_default())
+            .join("Sky Shot")
+    } else {
+        PathBuf::from(&settings.rec_dir)
     }
 }
 
@@ -179,6 +222,10 @@ mod tests {
             for k in [a, b] {
                 assert!(crate::hotkeys::validate(k).is_ok(), "{k}");
             }
+            // The record hotkey is valid and never one of the other two.
+            let r = default_record_hotkey(mac);
+            assert!(crate::hotkeys::validate(r).is_ok(), "{r}");
+            assert!(![a, b].iter().any(|k| crate::hotkeys::parse(k).ok() == crate::hotkeys::parse(r).ok()));
         }
     }
 }

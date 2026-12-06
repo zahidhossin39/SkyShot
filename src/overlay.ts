@@ -13,7 +13,7 @@ import { contrast, format, FORMATS, grade, type Format, type RGB } from "./color
 import { blurRgba, supportsCssBlur } from "./blur";
 import { isPrimaryMod, primaryModLabel, rewriteTooltipKey } from "./platform";
 
-type Mode = "capture" | "text";
+type Mode = "capture" | "text" | "record";
 type RedactTool = "blur" | "pixelate" | "box";
 type Tool = "select" | RedactTool | NoteKind;
 const isRedact = (t: Tool): t is RedactTool => t === "blur" || t === "pixelate" || t === "box";
@@ -432,7 +432,9 @@ function updateChrome() {
       : live
       ? `Drag over the image to select text${SEP}<kbd>${primaryModLabel()}+C</kbd> copy${SEP}<kbd>Esc</kbd> close`
       : !sel
-      ? `${mode === "text" ? "Drag over text to copy it" : "Drag to select an area"}${SEP}Click a window to grab it${SEP}<kbd>Z</kbd> ${loupeOn ? "hide zoom" : "zoom"}${SEP}<kbd>I</kbd> pick colours${SEP}<kbd>Esc</kbd> cancel`
+      ? mode === "record"
+        ? `Drag an area to record${SEP}Click a window to record it${SEP}<kbd>Enter</kbd> whole screen${SEP}<kbd>Esc</kbd> cancel`
+        : `${mode === "text" ? "Drag over text to copy it" : "Drag to select an area"}${SEP}Click a window to grab it${SEP}<kbd>Z</kbd> ${loupeOn ? "hide zoom" : "zoom"}${SEP}<kbd>I</kbd> pick colours${SEP}<kbd>Esc</kbd> cancel`
       : editing
       ? `Type your text${SEP}<kbd>Enter</kbd> done${SEP}<kbd>Shift+Enter</kbd> new line${SEP}<kbd>Esc</kbd> discard`
       : pickedRect() && tool === "select"
@@ -469,6 +471,8 @@ function updateChrome() {
     toolbar.querySelector<HTMLButtonElement>('[data-action="undo"]')!.disabled = history.length === 0;
     const scrollBtn = toolbar.querySelector<HTMLButtonElement>('[data-action="scroll"]');
     if (scrollBtn) scrollBtn.hidden = onWayland;
+    const recordBtn = toolbar.querySelector<HTMLButtonElement>('[data-action="record"]');
+    if (recordBtn) recordBtn.hidden = !CAN_RECORD;
     toolbar.querySelector<HTMLElement>(".swatch")!.style.background = color;
     const opts = toolbar.querySelector<HTMLElement>(".pen-opts")!;
     opts.hidden = colorOpen || (tool !== "pen" && notes[picked]?.kind !== "pen");
@@ -845,6 +849,19 @@ async function scrollCapture() {
   busy = true;
   await leave();
   await invoke("scroll_capture", { x: sel.x, y: sel.y, w: sel.w, h: sel.h }).catch(failed("scroll_capture"));
+}
+
+/** Screen recording is Windows-only for now (SPEC: Windows first). */
+const CAN_RECORD = navigator.userAgent.includes("Windows");
+
+/** Record rea as a video (Record button, record mode). A selection that is exactly a window
+ * (the user clicked it) records that window itself, so it stays in the video even when covered. */
+async function record(area = sel) {
+  if (!area || busy || !CAN_RECORD) return;
+  busy = true;
+  const clickedWindow = windows.some((r) => r.x === area.x && r.y === area.y && r.w === area.w && r.h === area.h);
+  await leave();
+  await invoke("record_start", { x: area.x, y: area.y, w: area.w, h: area.h, clickedWindow }).catch(failed("record_start"));
 }
 
 async function grabText() {
@@ -1604,6 +1621,12 @@ window.addEventListener("mouseup", () => {
       grabText();
       return;
     }
+    if (sel && mode === "record") {
+      loupe.hidden = true;
+      renderUI();
+      void record();
+      return;
+    }
   }
   if (d.kind === "resize" && (!sel || sel.w < MIN_SIZE || sel.h < MIN_SIZE)) {
     sel = null;
@@ -1801,6 +1824,7 @@ window.addEventListener("keydown", (e) => {
     copyColor();
     return void e.preventDefault();
   }
+  if (mode === "record" && e.key === "Enter" && !drag) return void record({ x: 0, y: 0, w: W, h: H });
   if (mode !== "capture" || !sel || sel.w < MIN_SIZE) return;
 
   const k = e.key.toLowerCase();
@@ -1822,6 +1846,7 @@ window.addEventListener("keydown", (e) => {
     if (k === "c") return cycleColor(), true;
     if (k === "f") return void togglePinning(), true;
     if (k === "l" && !onWayland) return scrollCapture(), true;
+    if (k === "m" && CAN_RECORD) return void record(), true;
     const tools: Record<string, Tool> = {
       v: "select", b: "blur", p: "pixelate", r: "box",
       a: "arrow", o: "rect", h: "mark", w: "text", n: "step", d: "pen",
@@ -1847,6 +1872,7 @@ toolbar.addEventListener("click", (e) => {
     case "picker": return setPicking(!picking);
     case "pinning": return void togglePinning();
     case "scroll": return void scrollCapture();
+    case "record": return void record();
     case "copy":
     case "save":
     case "saveas": return void finish(btn.dataset.action);

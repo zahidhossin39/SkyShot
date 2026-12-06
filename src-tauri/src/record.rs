@@ -1,0 +1,348 @@
+//! Screen recording in the app (SPEC.md "Screen recording"). Started from the capture screen
+//! (Record button, or the record hotkey which opens it in record mode) or the tray. The
+//! notification card is the Stop / Pause bar: it's excluded from capture, so it never shows
+//! in the video. The engine is `recorder`.
+
+use crate::{settings, state::AppState, toast};
+use serde::Serialize;
+use tauri::{AppHandle, Manager};
+
+/// What the Settings page needs to offer only what this PC can do.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordCaps {
+    pub supported: bool,
+    /// e.g. "Intel® Quick Sync Video H.264 Encoder MFT (graphics chip)".
+    pub encoder: String,
+    pub hardware: bool,
+    /// Largest frame the best encoder takes, e.g. (4096, 2304).
+    pub max: (u32, u32),
+    /// The main monitor: native size and refresh rate.
+    pub screen: (u32, u32, u32),
+    /// Heights the Resolution menu offers (native first), all within what the PC allows.
+    pub heights: Vec<u32>,
+    /// Frame rates the menu offers.
+    pub fps: Vec<u32>,
+    /// What the current settings record the main screen at: (w, h, fps, Mbps).
+    pub plan: Option<(u32, u32, u32, f64)>,
+    pub dir: String,
+}
+
+#[cfg(windows)]
+pub use imp::*;
+
+#[cfg(windows)]
+mod imp {
+    use super::*;
+    use crate::recorder::{self, Caps, Options, Recording, Request, Source, Target};
+    use std::path::PathBuf;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+
+    struct Active {
+        rec: Recording,
+        path: PathBuf,
+        started: Instant,
+        paused_since: Option<Instant>,
+        paused_total: Duration,
+        label: String,
+        /// Monitor index and area, for the done card's thumbnail.
+        monitor: usize,
+        area: (u32, u32, u32, u32),
+        warning: Option<String>,
+    }
+
+    impl Active {
+        fn elapsed(&self) -> Duration {
+            self.started.elapsed() - self.paused_total - self.paused_since.map_or(Duration::ZERO, |p| p.elapsed())
+        }
+    }
+
+    static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
+    /// The last saved video, for the done card's "show in folder".
+    static LAST: Mutex<Option<PathBuf>> = Mutex::new(None);
+    static CAPS: OnceLock<Caps> = OnceLock::new();
+
+    pub fn active() -> bool {
+        ACTIVE.lock().unwrap().is_some()
+    }
+
+    /// Probed once (it loads every encoder, ~0.5 s), then kept.
+    fn caps() -> Result<&'static Caps, String> {
+        if let Some(c) = CAPS.get() {
+            return Ok(c);
+        }
+        let c = recorder::probe()?;
+        Ok(CAPS.get_or_init(|| c))
+    }
+
+    fn request(s: &settings::Settings, (w, h): (u32, u32), refresh_hz: u32) -> Request {
+        Request {
+            width: w,
+            height: h,
+            refresh_hz,
+            fps: (s.rec_fps > 0).then_some(s.rec_fps),
+            quality: s.rec_quality,
+            codec: None,
+            max_height: (s.rec_max_height > 0).then_some(s.rec_max_height),
+        }
+    }
+
+    pub fn capabilities(app: &AppHandle) -> RecordCaps {
+        let s = app.state::<AppState>().settings.lock().unwrap().clone();
+        let dir = settings::rec_dir(app, &s).display().to_string();
+        let Ok(caps) = caps() else {
+            return RecordCaps { supported: false, encoder: String::new(), hardware: false, max: (0, 0), screen: (0, 0, 0), heights: vec![], fps: vec![], plan: None, dir };
+        };
+        let screen = caps.monitors.iter().find(|m| (m.x, m.y) == (0, 0)).or(caps.monitors.first()).copied();
+        let (sw, sh, hz) = screen.map_or((1920, 1080, 60), |m| (m.width, m.height, m.refresh_hz));
+        let full = recorder::plan(caps, &request(&settings::Settings::default(), (sw, sh), hz)).ok();
+        let best = full.as_ref().map(|p| p.encoder.clone()).or_else(|| caps.encoders.first().cloned());
+        let (max_w, max_h) = best.as_ref().map_or((0, 0), |e| (e.max_width, e.max_height));
+        // Native first, then the usual steps below it.
+        let native = full.as_ref().map_or(sh, |p| p.height);
+        let mut heights = vec![native];
+        heights.extend([2160, 1440, 1080, 720].into_iter().filter(|&h| h < native));
+        let hw = best.as_ref().is_some_and(|e| e.hardware);
+        let mut fps = vec![30, 60];
+        if hw {
+            fps.extend([120, 144].into_iter().filter(|&f| f <= hz));
+        }
+        let plan = recorder::plan(caps, &request(&s, (sw, sh), hz)).ok().map(|p| (p.width, p.height, p.fps, (p.bitrate as f64 / 1e5).round() / 10.0));
+        RecordCaps {
+            supported: !caps.encoders.is_empty(),
+            encoder: best.as_ref().map_or_else(String::new, |e| e.name.clone()),
+            hardware: hw,
+            max: (max_w, max_h),
+            screen: (sw, sh, hz),
+            heights,
+            fps,
+            plan,
+            dir,
+        }
+    }
+
+    /// The window the user clicked in the capture screen: the top-most one whose rect (clipped
+    /// to the monitor, as the overlay showed it) is exactly the selection.
+    fn window_at(origin: (i32, i32), (mw, mh): (u32, u32), area: (u32, u32, u32, u32)) -> Option<isize> {
+        let me = std::process::id();
+        xcap::Window::all().ok()?.into_iter().find_map(|w| {
+            if w.pid().ok()? == me || w.is_minimized().ok()? {
+                return None;
+            }
+            let (l, t) = (w.x().ok()?, w.y().ok()?);
+            let (r, b) = (l + w.width().ok()? as i32, t + w.height().ok()? as i32);
+            let (l, t) = (l.max(origin.0), t.max(origin.1));
+            let (r, b) = (r.min(origin.0 + mw as i32), b.min(origin.1 + mh as i32));
+            let rect = ((l - origin.0) as u32, (t - origin.1) as u32, (r - l).max(0) as u32, (b - t).max(0) as u32);
+            (rect == area).then(|| w.id().ok().map(|id| id as isize)).flatten()
+        })
+    }
+
+    /// Starts recording `area` (monitor px) of monitor `monitor` (overlay order). `window`: the
+    /// area came from clicking a window, so record that window itself (even if covered later).
+    pub fn start(app: &AppHandle, monitor: usize, area: (u32, u32, u32, u32), window: bool) -> Result<(), String> {
+        let mut slot = ACTIVE.lock().unwrap();
+        if slot.is_some() {
+            return Err("Already recording".into());
+        }
+        let s = app.state::<AppState>().settings.lock().unwrap().clone();
+        let caps = caps()?;
+        let m = xcap::Monitor::all().map_err(|e| e.to_string())?.into_iter().nth(monitor).ok_or("That monitor is gone")?;
+        let origin = (m.x().map_err(|e| e.to_string())?, m.y().map_err(|e| e.to_string())?);
+        let mon = caps.monitors.iter().find(|c| (c.x, c.y) == origin).copied().ok_or("Can't record this monitor")?;
+        let hwnd = if window { window_at(origin, (mon.width, mon.height), area) } else { None };
+        let whole = area == (0, 0, mon.width, mon.height);
+        let (source, size) = match hwnd {
+            Some(h) => (Source::Window(h), recorder::window_size(h)?),
+            None => (Source::Screen { origin, area: (!whole).then_some(area) }, (area.2 & !1, area.3 & !1)),
+        };
+        let plan = recorder::plan(caps, &request(&s, size, mon.refresh_hz))?;
+        let dir = settings::rec_dir(app, &s);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
+        let path = dir.join(format!("Sky Shot {}.mp4", chrono::Local::now().format("%Y-%m-%d %H-%M-%S")));
+        let target = Target { source, cursor: s.rec_cursor };
+        let mut opts = Options { skip_still: !s.rec_constant_fps, mic: s.rec_mic, system_audio: s.rec_system_audio };
+        let mut warning = None;
+        let rec = match Recording::start(target, plan.clone(), opts, &path) {
+            // No mic (none plugged in, or blocked in Windows privacy settings): record without it.
+            Err(e) if opts.mic && e.contains("microphone") => {
+                crate::log!("[record] {e}; recording without the mic");
+                opts.mic = false;
+                warning = Some("No microphone, recording without it".to_string());
+                Recording::start(target, plan.clone(), opts, &path)?
+            }
+            r => r?,
+        };
+        let kind = match source {
+            Source::Window(_) => "window",
+            Source::Screen { area: None, .. } => "screen",
+            _ => "area",
+        };
+        crate::log!(
+            "[record] {kind} {}x{} -> {}x{} {} fps {:.1} Mbps on {} ({}), mic {} sound {} -> {}",
+            size.0,
+            size.1,
+            plan.width,
+            plan.height,
+            plan.fps,
+            plan.bitrate as f64 / 1e6,
+            plan.encoder.name,
+            if plan.encoder.hardware { "GPU" } else { "CPU" },
+            opts.mic,
+            opts.system_audio,
+            path.display()
+        );
+        let label = format!("{}×{} · {} fps", plan.width, plan.height, plan.fps);
+        *slot = Some(Active { rec, path, started: Instant::now(), paused_since: None, paused_total: Duration::ZERO, label, monitor, area, warning });
+        drop(slot);
+        crate::tray::refresh_labels(app);
+        show_bar(app);
+        let app = app.clone();
+        std::thread::spawn(move || {
+            // The timer on the bar. Ends when the recording does.
+            while active() {
+                std::thread::sleep(Duration::from_millis(500));
+                show_bar(&app);
+            }
+        });
+        Ok(())
+    }
+
+    fn clock(d: Duration) -> String {
+        let s = d.as_secs();
+        if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+    }
+
+    fn show_bar(app: &AppHandle) {
+        let toast = {
+            let g = ACTIVE.lock().unwrap();
+            let Some(a) = g.as_ref() else { return };
+            let paused = a.paused_since.is_some();
+            // The timer in the title (the card is narrow with Pause and Stop beside it).
+            let title = format!("{} · {}", if paused { "Paused" } else { "Recording" }, clock(a.elapsed()));
+            let body = a.warning.clone().unwrap_or_else(|| a.label.clone());
+            toast::Toast { kind: "recording", title, body, stoppable: true, paused, ..Default::default() }
+        };
+        toast::show(app, toast);
+    }
+
+    pub fn toggle_pause(app: &AppHandle) {
+        {
+            let mut g = ACTIVE.lock().unwrap();
+            let Some(a) = g.as_mut() else { return };
+            match a.paused_since.take() {
+                Some(p) => a.paused_total += p.elapsed(),
+                None => a.paused_since = Some(Instant::now()),
+            }
+            a.rec.set_paused(a.paused_since.is_some());
+        }
+        show_bar(app);
+    }
+
+    /// Stops and saves: the file is finished (a few seconds for long recordings), copied to the
+    /// clipboard as a file (paste into Explorer, a chat, an upload page), and a card shows it.
+    pub fn stop(app: &AppHandle) {
+        let Some(a) = ACTIVE.lock().unwrap().take() else { return };
+        crate::tray::refresh_labels(app);
+        let app = app.clone();
+        std::thread::spawn(move || {
+            toast::progress(&app, "Saving the recording", "Finishing the video file…", false);
+            let length = a.elapsed();
+            let (path, monitor, area) = (a.path.clone(), a.monitor, a.area);
+            match a.rec.stop() {
+                Ok(stats) => {
+                    crate::log!("[record] saved {} ({:.1} s, {} new frames, {} repeated, recovered {})", path.display(), stats.seconds, stats.fresh, stats.repeated, stats.recovered);
+                    let mb = std::fs::metadata(&path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
+                    let copied = arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[&path])).is_ok();
+                    *LAST.lock().unwrap() = Some(path.clone());
+                    let body = format!("{} · {mb:.0} MB{} · click to show it", clock(length), if copied { " · copied" } else { "" });
+                    toast::show(&app, toast::Toast { kind: "done", title: "Recording saved".into(), body, thumb: thumb(&app, monitor, area), reveal: true, ..Default::default() });
+                }
+                Err(e) => {
+                    crate::log!("[record] failed: {e}");
+                    toast::error(&app, "Recording failed", &e);
+                }
+            }
+        });
+    }
+
+    /// The app is quitting: finish the file right here (the process ends after this returns).
+    pub fn finish_now() {
+        if let Some(a) = ACTIVE.lock().unwrap().take() {
+            let path = a.path.clone();
+            match a.rec.stop() {
+                Ok(_) => crate::log!("[record] saved on quit: {}", path.display()),
+                Err(e) => crate::log!("[record] failed on quit: {e}"),
+            }
+        }
+    }
+
+    /// A small picture of the recorded area as it looks now (the end of the video).
+    fn thumb(app: &AppHandle, monitor: usize, (x, y, w, h): (u32, u32, u32, u32)) -> Option<String> {
+        let (_, grab) = crate::screens::grabber(app, monitor).ok()?;
+        let img = grab().ok()?;
+        let crop = image::imageops::crop_imm(&img, x, y, w.min(img.width().saturating_sub(x)), h.min(img.height().saturating_sub(y))).to_image();
+        toast::thumb(crop.as_raw(), crop.width(), crop.height())
+    }
+
+    /// The done card was clicked: show the video in its folder.
+    pub fn reveal_last() -> Result<(), String> {
+        let path = LAST.lock().unwrap().clone().ok_or("No recording yet")?;
+        crate::os::reveal(&path)
+    }
+
+    /// Recordings that never finished (Sky Shot or the PC stopped mid-recording) are saved up
+    /// to their last complete 2 seconds. Runs once at startup, in the background.
+    pub fn recover_leftovers(app: &AppHandle) {
+        let s = app.state::<AppState>().settings.lock().unwrap().clone();
+        let dir = settings::rec_dir(app, &s);
+        let Ok(entries) = std::fs::read_dir(&dir) else { return };
+        for part in entries.flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().ends_with(".part.mp4")) {
+            match recorder::recover(&part) {
+                Ok(path) => {
+                    crate::log!("[record] recovered {}", path.display());
+                    *LAST.lock().unwrap() = Some(path);
+                    toast::show(
+                        app,
+                        toast::Toast {
+                            kind: "done",
+                            title: "Recording recovered".into(),
+                            body: "It was cut off when Sky Shot or the PC stopped; saved up to its last seconds. Click to show it.".into(),
+                            reveal: true,
+                            ..Default::default()
+                        },
+                    );
+                }
+                Err(e) => crate::log!("[record] couldn't recover {}: {e}", part.display()),
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub use other::*;
+
+/// macOS and Linux: not yet (SPEC: Windows first).
+#[cfg(not(windows))]
+mod other {
+    use super::*;
+    const NOT_YET: &str = "Screen recording is Windows-only for now";
+    pub fn active() -> bool {
+        false
+    }
+    pub fn capabilities(app: &AppHandle) -> RecordCaps {
+        let s = app.state::<AppState>().settings.lock().unwrap().clone();
+        RecordCaps { supported: false, encoder: String::new(), hardware: false, max: (0, 0), screen: (0, 0, 0), heights: vec![], fps: vec![], plan: None, dir: settings::rec_dir(app, &s).display().to_string() }
+    }
+    pub fn start(_: &AppHandle, _: usize, _: (u32, u32, u32, u32), _: bool) -> Result<(), String> {
+        Err(NOT_YET.into())
+    }
+    pub fn toggle_pause(_: &AppHandle) {}
+    pub fn stop(_: &AppHandle) {}
+    pub fn finish_now() {}
+    pub fn reveal_last() -> Result<(), String> {
+        Err(NOT_YET.into())
+    }
+    pub fn recover_leftovers(_: &AppHandle) {}
+}

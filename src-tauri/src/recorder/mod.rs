@@ -57,6 +57,9 @@ impl Encoder {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Monitor {
+    /// Top-left on the desktop, physical px (what `Source::Screen` takes).
+    pub x: i32,
+    pub y: i32,
     pub width: u32,
     pub height: u32,
     pub refresh_hz: u32,

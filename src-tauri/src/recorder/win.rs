@@ -145,9 +145,9 @@ fn monitors() -> Vec<(Monitor, RECT, IDXGIAdapter1, IDXGIOutput1)> {
             let m = if unsafe { EnumDisplaySettingsW(PCWSTR(desc.DeviceName.as_ptr()), ENUM_CURRENT_SETTINGS, &mut mode) }.as_bool() {
                 // The display mode is in physical pixels even when this process isn't DPI aware
                 // (DesktopCoordinates are then scaled down, e.g. 1280x720 for 1080p at 150%).
-                Monitor { width: mode.dmPelsWidth, height: mode.dmPelsHeight, refresh_hz: mode.dmDisplayFrequency }
+                Monitor { x: r.left, y: r.top, width: mode.dmPelsWidth, height: mode.dmPelsHeight, refresh_hz: mode.dmDisplayFrequency }
             } else {
-                Monitor { width: (r.right - r.left) as u32, height: (r.bottom - r.top) as u32, refresh_hz: 0 }
+                Monitor { x: r.left, y: r.top, width: (r.right - r.left) as u32, height: (r.bottom - r.top) as u32, refresh_hz: 0 }
             };
             out.push((m, r, adapter.clone(), output1));
         }
