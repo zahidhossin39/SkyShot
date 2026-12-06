@@ -50,8 +50,15 @@ pub struct Encoder {
 }
 
 impl Encoder {
+    /// The largest frame, turned to match (w, h): probing tries landscape sizes only, and
+    /// encoders limit the area and longest side, so a portrait screen takes the same size.
+    fn limits(&self, w: u32, h: u32) -> (u32, u32) {
+        let (long, short) = (self.max_width.max(self.max_height), self.max_width.min(self.max_height));
+        if h > w { (short, long) } else { (long, short) }
+    }
     fn fits(&self, w: u32, h: u32) -> bool {
-        w <= self.max_width && h <= self.max_height
+        let (mw, mh) = self.limits(w, h);
+        w <= mw && h <= mh
     }
 }
 
@@ -148,10 +155,12 @@ pub fn plan(caps: &Caps, req: &Request) -> Result<Plan, String> {
             Some(c) => format!("This PC has no {c:?} encoder"),
             None => "This PC has no video encoder".to_string(),
         })?;
-    (w, h) = fit(w, h, encoder.max_width, encoder.max_height);
+    let (mw, mh) = encoder.limits(w, h);
+    (w, h) = fit(w, h, mw, mh);
     if !encoder.hardware {
+        // "1080p" is the short side, so a portrait screen is capped by its width.
         let cap = if req.quality == Quality::Max { SOFTWARE_MAX_HEIGHT_AT_MAX } else { SOFTWARE_MAX_HEIGHT };
-        (w, h) = fit(w, h, u32::MAX, cap);
+        (w, h) = if h > w { fit(w, h, cap, u32::MAX) } else { fit(w, h, u32::MAX, cap) };
     }
     let fps = req.fps.unwrap_or(if encoder.hardware { 60 } else { 30 }).clamp(1, 240);
     let fps = if req.refresh_hz > 0 { fps.min(req.refresh_hz) } else { fps };
@@ -293,6 +302,17 @@ mod tests {
         let p = plan(&intel_laptop(), &req(7680, 4320)).unwrap();
         assert_eq!((p.width, p.height), (4096, 2304), "16:9 kept");
         assert!(p.encoder.hardware);
+    }
+
+    #[test]
+    fn portrait_screens_record_native() {
+        let p = plan(&intel_laptop(), &req(1440, 2560)).unwrap();
+        assert_eq!((p.encoder.hardware, p.width, p.height), (true, 1440, 2560), "not squeezed under 2304 tall");
+        let p = plan(&intel_laptop(), &req(2160, 3840)).unwrap();
+        assert_eq!((p.encoder.codec, p.width, p.height), (Codec::H264, 2160, 3840), "portrait 4K fits 4096x2304 turned");
+        let cpu = Caps { encoders: vec![enc(Codec::H264, false, (8192, 4320))], monitors: vec![] };
+        let p = plan(&cpu, &req(1440, 2560)).unwrap();
+        assert_eq!((p.width, p.height), (1080, 1920), "CPU cap is on the short side");
     }
 
     #[test]
