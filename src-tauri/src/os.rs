@@ -97,6 +97,33 @@ pub fn reveal(file: &Path) -> Result<(), String> {
     }
 }
 
+/// Moves a file to the Recycle Bin, so a delete in the Gallery can be undone.
+pub fn trash(file: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+        // pFrom is a list of paths: each ends in a NUL, the list in a second NUL.
+        let from: Vec<u16> = file.as_os_str().encode_wide().chain([0, 0]).collect();
+        let mut op = SHFILEOPSTRUCTW {
+            wFunc: FO_DELETE,
+            pFrom: windows::core::PCWSTR(from.as_ptr()),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+            ..Default::default()
+        };
+        let code = unsafe { SHFileOperationW(&mut op) };
+        if code != 0 || op.fAnyOperationsAborted.as_bool() {
+            return Err(format!("Couldn't move {} to the Recycle Bin (code {code})", file.display()));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        // shortcut: no trash on macOS/Linux yet, deletes for good; recording is Windows-only for now.
+        std::fs::remove_file(file).map_err(|e| e.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

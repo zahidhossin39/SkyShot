@@ -13,7 +13,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let text_i = MenuItem::with_id(app, "text", "Grab text", true, None::<&str>)?;
     let record_i = MenuItem::with_id(app, "record", "Record screen", true, None::<&str>)?;
     let pin_i = CheckMenuItem::with_id(app, "pinning", "Pin shots to shelf", true, crate::shelf::pinning(app), None::<&str>)?;
-    let history_i = MenuItem::with_id(app, "history", "History…", true, None::<&str>)?;
+    let history_i = MenuItem::with_id(app, "history", "Gallery…", true, None::<&str>)?;
     let settings_i = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
     let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(
@@ -48,7 +48,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             "record" if crate::record::active() => crate::record::stop(app),
             "record" => capture::start(app, Mode::Record),
             "pinning" => crate::shelf::set_pinning(app, !crate::shelf::pinning(app)),
-            "history" => crate::open_history(app),
+            "history" => crate::open_gallery(app),
             "settings" => crate::open_settings(app),
             "quit" => app.exit(0),
             _ => {}

@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { pretty as prettyKeys, step } from "./hotkey-record";
 import { primaryModLabel } from "./platform";
+import { hideGallery, showGallery } from "./gallery";
 
 type Action = "capture" | "text" | "record";
 type SettingsView = {
@@ -382,6 +383,7 @@ type RecordCaps = {
 const CAN_RECORD = WINDOWS;
 $("record-row").hidden = !CAN_RECORD;
 $("record-key").hidden = !CAN_RECORD;
+$("rec-dir-row").hidden = !CAN_RECORD;
 let caps: RecordCaps | null = null;
 
 /** "Intel® Quick Sync Video H.264 Encoder MFT" -> "Intel® Quick Sync Video H.264". */
@@ -540,10 +542,6 @@ $<HTMLSelectElement>("history-days").addEventListener("change", async (e) => {
     showBanner(String(err));
   }
 });
-$("open-history").addEventListener("click", () => {
-  showBanner("");
-  void invoke("open_history_window").catch((err) => showBanner(String(err)));
-});
 
 async function setAi(key?: string) {
   showBanner("");
@@ -641,10 +639,14 @@ function showPage(name: string) {
   showError("");
   document.querySelectorAll<HTMLElement>("section.page").forEach((s) => (s.hidden = s.dataset.page !== name));
   navButtons.forEach((b) => (b.dataset.page === name ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
+  if (name === "gallery") showGallery();
+  else hideGallery();
 }
 navButtons.forEach((b) => b.addEventListener("click", () => showPage(b.dataset.page!)));
-// Always opens on the first page, like a fresh start (owner's call: no "where you left off").
-showPage("shortcuts");
+// Opens on Shortcuts, like a fresh start (owner's call: no "where you left off"), unless the
+// tray or a card asked for a page (settings.html#gallery, or "settings:page" when already open).
+showPage(location.hash.slice(1) || "shortcuts");
+void listen<string>("settings:page", (e) => showPage(e.payload));
 
 void refresh().catch((err) => showBanner(String(err)));
 // Back from Windows' keyboard settings: the Snipping Tool warning may be gone now.

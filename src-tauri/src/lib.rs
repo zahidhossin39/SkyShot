@@ -42,15 +42,33 @@ pub enum Mode {
 }
 
 pub fn open_settings(app: &AppHandle) {
+    open_settings_at(app, None);
+}
+
+/// Settings on its Gallery page (tray "Gallery…", a screenshot's done card).
+pub fn open_gallery(app: &AppHandle) {
+    open_settings_at(app, Some("gallery"));
+}
+
+/// The Gallery's list changed: it reloads if it is open.
+pub fn gallery_changed(app: &AppHandle) {
+    let _ = app.emit_to("settings", "history:changed", ());
+}
+
+fn open_settings_at(app: &AppHandle, page: Option<&str>) {
     if let Some(w) = app.get_webview_window("settings") {
+        if let Some(page) = page {
+            let _ = app.emit_to("settings", "settings:page", page);
+        }
         let _ = w.unminimize();
         let _ = w.show();
         let _ = w.set_focus();
         return;
     }
-    if let Ok(win) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("settings.html".into()))
+    let url = format!("settings.html{}", page.map(|p| format!("#{p}")).unwrap_or_default());
+    if let Ok(win) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
         .title("Sky Shot Settings")
-        .inner_size(820.0, 600.0)
+        .inner_size(1040.0, 680.0) // room for the Gallery's grid
         .min_inner_size(720.0, 520.0)
         .resizable(true)
         .maximizable(true)
@@ -70,21 +88,6 @@ pub fn open_settings(app: &AppHandle) {
 
 fn unpause_if_paused(paused: &std::sync::atomic::AtomicBool) -> bool {
     paused.swap(false, Ordering::SeqCst)
-}
-
-pub fn open_history(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("history") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-        return;
-    }
-    let _ = WebviewWindowBuilder::new(app, "history", WebviewUrl::App("history.html".into()))
-        .title("Sky Shot History")
-        .inner_size(960.0, 680.0)
-        .min_inner_size(520.0, 400.0)
-        .center()
-        .build();
 }
 
 /// Add a finished capture to history in the background (it runs OCR), and to the shelf if pinning is on.
@@ -109,15 +112,51 @@ fn remember(app: &AppHandle, rgba: Vec<u8>, width: u32, height: u32, png: Option
             crate::log!("[history] save failed: {e}");
             return;
         }
-        let _ = app.emit_to("history", "history:changed", ());
+        gallery_changed(&app);
     });
+}
+
+/// The byte span a `Range: bytes=a-b` header asks for, clamped to the file (`b` inclusive).
+/// Players ask for the start, then jump around as you seek. Capped per reply so a long video
+/// is never read into memory whole.
+fn byte_range(header: Option<&str>, len: u64) -> Option<(u64, u64)> {
+    const MAX: u64 = 4 << 20;
+    if len == 0 {
+        return None;
+    }
+    let (a, b) = header?.strip_prefix("bytes=")?.split(',').next()?.trim().split_once('-')?;
+    let (start, end) = match (a.parse::<u64>().ok(), b.parse::<u64>().ok()) {
+        (Some(s), Some(e)) => (s, e.min(len - 1)),
+        (Some(s), None) => (s, len - 1),
+        (None, Some(n)) => (len.saturating_sub(n), len - 1), // the last n bytes
+        (None, None) => return None,
+    };
+    (start <= end).then(|| (start, end.min(start + MAX - 1)))
+}
+
+fn video_response(path: &std::path::Path, range: Option<&str>) -> tauri::http::Result<tauri::http::Response<Vec<u8>>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let not_found = || tauri::http::Response::builder().status(404).body(Vec::new());
+    let Ok(mut f) = std::fs::File::open(path) else { return not_found() };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    // No range: the start, as a partial reply, so the player keeps asking for the rest.
+    let (start, end) = byte_range(Some(range.unwrap_or("bytes=0-")), len).unwrap_or((0, len.saturating_sub(1)));
+    let mut buf = vec![0; (end + 1 - start) as usize * (len > 0) as usize];
+    if f.seek(SeekFrom::Start(start)).and_then(|_| f.read_exact(&mut buf)).is_err() {
+        return not_found();
+    }
+    tauri::http::Response::builder()
+        .status(206)
+        .header("Content-Type", "video/mp4")
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Range", format!("bytes {start}-{end}/{len}"))
+        .body(buf)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WindowRole {
     Overlay,
     Settings,
-    History,
     Shelf,
     Toast,
 }
@@ -125,7 +164,6 @@ pub(crate) enum WindowRole {
 fn check_window_role(label: &str, allowed: &[WindowRole]) -> Result<(), String> {
     let role = match label {
         "settings" => Some(WindowRole::Settings),
-        "history" => Some(WindowRole::History),
         "shelf" => Some(WindowRole::Shelf),
         "toast" => Some(WindowRole::Toast),
         _ => label
@@ -261,7 +299,7 @@ async fn ai_reread(app: AppHandle, window: WebviewWindow, request: Request<'_>) 
 
 #[tauri::command]
 fn copy_text(window: WebviewWindow, text: String) -> Result<(), String> {
-    require_window(&window, &[WindowRole::Overlay, WindowRole::Settings, WindowRole::History])?;
+    require_window(&window, &[WindowRole::Overlay, WindowRole::Settings])?;
     output::copy_text(&text)
 }
 
@@ -497,42 +535,49 @@ struct HistoryView {
 
 #[tauri::command]
 fn history_list(app: AppHandle, window: WebviewWindow) -> Result<HistoryView, String> {
-    require_window(&window, &[WindowRole::History])?;
+    require_window(&window, &[WindowRole::Settings])?;
     Ok(HistoryView { dir: history::dir(&app).display().to_string(), entries: history::list(&app) })
 }
 
 #[tauri::command]
 fn history_star(app: AppHandle, window: WebviewWindow, id: String, starred: bool) -> Result<(), String> {
-    require_window(&window, &[WindowRole::History])?;
+    require_window(&window, &[WindowRole::Settings])?;
     history::set_star(&app, &id, starred)
 }
 
 #[tauri::command]
 fn history_delete(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
-    require_window(&window, &[WindowRole::History])?;
+    require_window(&window, &[WindowRole::Settings])?;
     history::delete(&app, &id)
 }
 
 #[tauri::command]
 async fn history_copy(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
-    require_window(&window, &[WindowRole::History])?;
+    require_window(&window, &[WindowRole::Settings])?;
+    if let Some(video) = history::video_path(&app, &id)? {
+        // Copied as a file, like a finished recording: paste into Explorer, a chat, an upload page.
+        return arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[&video])).map_err(|e| e.to_string());
+    }
     let img = image::open(history::image_path(&app, &id)?).map_err(|e| e.to_string())?.to_rgba8();
     output::copy_image(img.as_raw(), img.width(), img.height())
 }
 
 #[tauri::command]
 fn history_reveal(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
-    require_window(&window, &[WindowRole::History])?;
-    let path = history::image_path(&app, &id)?;
+    require_window(&window, &[WindowRole::Settings])?;
+    let path = match history::video_path(&app, &id)? {
+        Some(video) => video,
+        None => history::image_path(&app, &id)?,
+    };
     os::reveal(&path)
 }
 
 /// Async on purpose: building a window inside a sync command deadlocks WebView2 on Windows,
-/// which left the History window unable to close.
+/// which left the old History window unable to close.
 #[tauri::command]
-async fn open_history_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
-    require_window(&window, &[WindowRole::Settings, WindowRole::Toast])?;
-    open_history(&app);
+async fn open_gallery_window(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Toast])?;
+    open_gallery(&app);
     Ok(())
 }
 
@@ -855,7 +900,7 @@ fn set_history_days(app: AppHandle, window: WebviewWindow, days: u32) -> Result<
     }
     settings::update(&app, |s| s.history_days = days)?;
     history::prune(&app);
-    let _ = app.emit_to("history", "history:changed", ());
+    gallery_changed(&app);
     Ok(settings_view(&app))
 }
 
@@ -1141,7 +1186,7 @@ pub fn run() {
                 .with_handler(hotkeys::on_shortcut)
                 .build(),
         )
-        // History images: shot://<id>.png / <id>.thumb.png (http://shot.localhost/… on Windows).
+        // Gallery files: shot://<id>.png / <id>.thumb.png / <id>.mp4 (http://shot.localhost/… on Windows).
         // Read with plain file access, not the asset protocol: that one compares canonical paths,
         // and Windows can keep files somewhere else (a launch from a packaged app virtualizes
         // AppData), which gave every thumbnail a 403. Off the main thread: History loads dozens.
@@ -1149,12 +1194,16 @@ pub fn run() {
             let app = ctx.app_handle().clone();
             std::thread::spawn(move || {
                 let name = request.uri().path().trim_start_matches('/').to_string();
-                let file = history::file_for(&app, &name).and_then(|p| std::fs::read(p).map_err(|e| e.to_string()));
-                let response = match file {
-                    Ok(bytes) => tauri::http::Response::builder()
-                        .header("Content-Type", "image/png")
-                        .header("Cache-Control", "max-age=31536000, immutable") // an id's image never changes
-                        .body(bytes),
+                let range = request.headers().get("range").and_then(|v| v.to_str().ok()).map(str::to_string);
+                let response = match history::file_for(&app, &name) {
+                    Ok(p) if name.ends_with(".mp4") => video_response(&p, range.as_deref()),
+                    Ok(p) => match std::fs::read(p) {
+                        Ok(bytes) => tauri::http::Response::builder()
+                            .header("Content-Type", "image/png")
+                            .header("Cache-Control", "max-age=31536000, immutable") // an id's image never changes
+                            .body(bytes),
+                        Err(_) => tauri::http::Response::builder().status(404).body(Vec::new()),
+                    },
                     Err(_) => tauri::http::Response::builder().status(404).body(Vec::new()),
                 };
                 responder.respond(response.unwrap());
@@ -1269,7 +1318,7 @@ pub fn run() {
             history_delete,
             history_copy,
             history_reveal,
-            open_history_window,
+            open_gallery_window,
             toast_hide,
             scroll_stop,
             record_start,
@@ -1372,11 +1421,23 @@ mod security_tests {
         assert!(check_window_role("overlay-abc", &[WindowRole::Overlay]).is_err());
         assert!(check_window_role("shelf", &[WindowRole::Overlay]).is_err());
         assert!(check_window_role("shelf", &[WindowRole::Settings]).is_err());
-        assert!(check_window_role("shelf", &[WindowRole::History]).is_err());
         assert!(check_window_role("shelf", &[WindowRole::Shelf]).is_ok());
         assert!(check_window_role("settings", &[WindowRole::Settings]).is_ok());
-        assert!(check_window_role("history", &[WindowRole::History]).is_ok());
+        assert!(check_window_role("history", &[WindowRole::Settings]).is_err(), "the History window is gone");
         assert!(check_window_role("unknown", &[WindowRole::Overlay, WindowRole::Settings]).is_err());
+    }
+
+    #[test]
+    fn video_ranges_follow_the_header_and_stay_in_the_file() {
+        assert_eq!(byte_range(Some("bytes=0-"), 1000), Some((0, 999)));
+        assert_eq!(byte_range(Some("bytes=100-199"), 1000), Some((100, 199)));
+        assert_eq!(byte_range(Some("bytes=900-5000"), 1000), Some((900, 999)), "end clamped to the file");
+        assert_eq!(byte_range(Some("bytes=-100"), 1000), Some((900, 999)), "the last 100 bytes");
+        assert_eq!(byte_range(Some("bytes=0-"), 100 << 20), Some((0, (4 << 20) - 1)), "capped per reply");
+        for bad in ["bytes=500-100", "bytes=1000-", "items=0-1", "bytes=-", "nonsense"] {
+            assert_eq!(byte_range(Some(bad), 1000), None, "{bad}");
+        }
+        assert_eq!(byte_range(Some("bytes=0-"), 0), None);
     }
 
     #[test]

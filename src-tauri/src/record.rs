@@ -274,7 +274,13 @@ mod imp {
                     let copied = arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[&path])).is_ok();
                     *LAST.lock().unwrap() = Some(path.clone());
                     let body = format!("{} · {mb:.0} MB{} · click to show it", clock(length), if copied { " · copied" } else { "" });
-                    toast::show(&app, toast::Toast { kind: "done", title: "Recording saved".into(), body, thumb: thumb(&app, monitor, area), reveal: true, ..Default::default() });
+                    let end = end_frame(&app, monitor, area);
+                    let card = end.as_ref().and_then(|i| toast::thumb(i.as_raw(), i.width(), i.height()));
+                    toast::show(&app, toast::Toast { kind: "done", title: "Recording saved".into(), body, thumb: card, reveal: true, ..Default::default() });
+                    match crate::history::add_video(&app, &path, length.as_secs_f64(), (area.2, area.3), end.as_ref()) {
+                        Ok(()) => crate::gallery_changed(&app),
+                        Err(e) => crate::log!("[history] recording not added: {e}"),
+                    }
                 }
                 Err(e) => {
                     crate::log!("[record] failed: {e}");
@@ -295,12 +301,11 @@ mod imp {
         }
     }
 
-    /// A small picture of the recorded area as it looks now (the end of the video).
-    fn thumb(app: &AppHandle, monitor: usize, (x, y, w, h): (u32, u32, u32, u32)) -> Option<String> {
+    /// The recorded area as it looks now (the end of the video), for the card and the Gallery.
+    fn end_frame(app: &AppHandle, monitor: usize, (x, y, w, h): (u32, u32, u32, u32)) -> Option<image::RgbaImage> {
         let (_, grab) = crate::screens::grabber(app, monitor).ok()?;
         let img = grab().ok()?;
-        let crop = image::imageops::crop_imm(&img, x, y, w.min(img.width().saturating_sub(x)), h.min(img.height().saturating_sub(y))).to_image();
-        toast::thumb(crop.as_raw(), crop.width(), crop.height())
+        Some(image::imageops::crop_imm(&img, x, y, w.min(img.width().saturating_sub(x)), h.min(img.height().saturating_sub(y))).to_image())
     }
 
     /// The done card was clicked: show the video in its folder.

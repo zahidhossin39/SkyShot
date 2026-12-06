@@ -53,6 +53,8 @@ windows = { version = "0.62", features = [
   # Scrolling capture: move the cursor and send wheel input.
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
+  # Gallery: deleting a recording moves the MP4 to the Recycle Bin.
+  "Win32_UI_Shell",
   # Overlay: turn off the Windows show/hide animation.
   "Win32_Graphics_Dwm",
   # Hotkeys: is PrtSc taken by Snipping Tool (a registry setting)?

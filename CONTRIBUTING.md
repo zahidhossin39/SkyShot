@@ -60,7 +60,7 @@ You can iterate quickly on UI and interaction code without launching the native 
    ```
 2. Open any mock page in your browser:
    - Overlay: `http://localhost:1430/dev/mock-overlay.html`
-   - History: `http://localhost:1430/dev/mock-history.html`
+   - Settings and Gallery: `http://localhost:1430/dev/mock-settings.html#gallery`
    - Pinning Shelf: `http://localhost:1430/dev/mock-shelf.html`
 
 Each mock stubs Tauri IPC and loads the real page markup and styles, resolving `window.__ready` once the canvas or grid has rendered.

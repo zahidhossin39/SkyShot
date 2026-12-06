@@ -24,6 +24,14 @@
         supported: true, encoder: "Intel® Quick Sync Video H.264 Encoder MFT", hardware: true, max: [4096, 2304],
         screen: [1920, 1080, 60], heights: [1080, 720], fps: [30, 60], plan: [1920, 1080, 60, 8.7], dir: "C:/Users/me/Videos/Sky Shot",
       };
+      // Gallery entries (history_list). Thumbnails are app icons; a video's MP4 doesn't exist here.
+      const now = Date.now();
+      window.__entries = [
+        { id: "v1", created: now - 60e3, width: 1920, height: 1080, text: "", starred: false, video: "C:/Users/me/Videos/Sky Shot/a.mp4", seconds: 75.4 },
+        { id: "s1", created: now - 3600e3, width: 1280, height: 720, text: "Invoice 4021 total due", starred: true, seconds: 0 },
+        { id: "s2", created: now - 90000e3, width: 800, height: 600, text: "hello world", starred: false, seconds: 0 },
+        { id: "v2", created: now - 200000e3, width: 1280, height: 720, text: "", starred: false, video: "C:/Users/me/Videos/Sky Shot/b.mp4", seconds: 3725 },
+      ];
       window.__view = (v) => Object.assign(view, v);
       window.__emit = (event, payload) => (listeners[event] || []).forEach((id) => window[`_${id}`]({ event, payload, id: 0 }));
       window.__TAURI_INTERNALS__ = {
@@ -32,6 +40,7 @@
           window[`_${id}`] = cb;
           return id;
         },
+        convertFileSrc: (name, proto) => (name.endsWith(".mp4") ? `/missing/${name}` : name.startsWith("v2") ? "/missing.png" : "/src-tauri/icons/128x128@2x.png"),
         metadata: { currentWindow: { label: "settings" }, currentWebview: { windowLabel: "settings", label: "settings" } },
         invoke: async (cmd, args) => {
           window.__calls.push([cmd, args]);
@@ -47,6 +56,8 @@
           if (cmd === "install_update") return new Promise((r) => (window.__install = r));
           if (cmd === "get_pinning") return false;
           if (cmd === "record_caps") return window.__caps;
+          if (cmd === "history_list") return { entries: window.__entries };
+          if (cmd === "history_delete") return void (window.__entries = window.__entries.filter((e) => e.id !== args.id));
           if (cmd === "set_recording") {
             const r = args.r;
             return Object.assign(view, { recFps: r.fps, recQuality: r.quality, recMaxHeight: r.maxHeight, recMic: r.mic, recSystemAudio: r.systemAudio, recCursor: r.cursor, recConstantFps: r.constantFps });
@@ -61,7 +72,7 @@
       document.body.innerHTML = doc.body.innerHTML;
       document.head.insertAdjacentHTML("beforeend", '<link rel="stylesheet" href="/src/settings.css" />');
       await import("/src/settings.ts");
-      window.__ready = Promise.resolve();
+      window.__ready = new Promise((r) => setTimeout(r, 50)); // the Gallery's list arrives async
     </script>
   </head>
   <body></body>

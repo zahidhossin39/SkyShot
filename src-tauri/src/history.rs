@@ -3,6 +3,9 @@
 //!
 //! Layout in the app data dir: `history/<id>.png`, `history/<id>.thumb.png`, `history/index.json`.
 //! One JSON index is plenty for thousands of shots and needs no database.
+//!
+//! Recordings are entries too (the Gallery shows both): only their thumbnail lives here, the
+//! MP4 stays where it was saved and the entry holds its path.
 
 use crate::{ocr, state::AppState};
 use serde::{Deserialize, Serialize};
@@ -26,6 +29,11 @@ pub struct Entry {
     pub height: u32,
     pub text: String,
     pub starred: bool,
+    /// A recording: where its MP4 is. None for a screenshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<String>,
+    /// A recording's length.
+    pub seconds: f64,
 }
 
 /// Index read-modify-write must not interleave (saves run on background threads).
@@ -80,10 +88,29 @@ fn expired(entries: &[Entry], now_ms: i64, days: u32) -> Vec<String> {
     entries.iter().filter(|e| !e.starred && e.created < cutoff).map(|e| e.id.clone()).collect()
 }
 
+/// The files history owns. A recording's MP4 isn't one of them: only `delete` touches it.
 fn remove_files(app: &AppHandle, id: &str) {
     let d = dir(app);
     let _ = fs::remove_file(d.join(format!("{id}.png")));
     let _ = fs::remove_file(d.join(format!("{id}.thumb.png")));
+}
+
+/// Fit in 480x320 for the grid (2x its CSS size, so it stays sharp at 200% scaling).
+fn save_thumb(img: &image::ImageBuffer<image::Rgba<u8>, &[u8]>, path: PathBuf) -> Result<(), String> {
+    let (width, height) = img.dimensions();
+    let k = (480.0 / width as f32).min(320.0 / height as f32).min(1.0);
+    image::imageops::thumbnail(img, ((width as f32 * k) as u32).max(1), ((height as f32 * k) as u32).max(1)).save(path).map_err(|e| e.to_string())
+}
+
+fn push(app: &AppHandle, entry: Entry) -> Result<(), String> {
+    let _lock = INDEX.lock().unwrap();
+    let id = entry.id.clone();
+    let mut entries = load(app).inspect_err(|_| remove_files(app, &id))?;
+    entries.push(entry);
+    store(app, &entries)?;
+    drop(_lock);
+    prune(app);
+    Ok(())
 }
 
 /// Save one capture. Runs OCR, so call it off the UI path.
@@ -95,21 +122,25 @@ pub fn add(app: &AppHandle, rgba: &[u8], width: u32, height: u32, png: &[u8]) ->
     fs::create_dir_all(&d).map_err(|e| e.to_string())?;
     let img = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(width, height, rgba).ok_or("bad image size")?;
     fs::write(d.join(format!("{id}.png")), png).map_err(|e| e.to_string())?;
-    // Fit in 480x320 for the grid (2x its CSS size, so it stays sharp at 200% scaling).
-    let k = (480.0 / width as f32).min(320.0 / height as f32).min(1.0);
-    image::imageops::thumbnail(&img, ((width as f32 * k) as u32).max(1), ((height as f32 * k) as u32).max(1))
-        .save(d.join(format!("{id}.thumb.png")))
-        .map_err(|e| e.to_string())?;
+    save_thumb(&img, d.join(format!("{id}.thumb.png")))?;
     let text = ocr::recognize(rgba, width, height).map(|o| o.text).unwrap_or_default();
-
-    let _lock = INDEX.lock().unwrap();
-    let mut entries = load(app).inspect_err(|_| remove_files(app, &id))?;
-    entries.push(Entry { id, created: now.timestamp_millis(), width, height, text, starred: false });
-    store(app, &entries)?;
-    drop(_lock);
-    prune(app);
+    push(app, Entry { id, created: now.timestamp_millis(), width, height, text, ..Default::default() })?;
     crate::log!("[history] saved {width}x{height} in {} ms", t.elapsed().as_millis());
     Ok(())
+}
+
+/// Add a finished recording. `thumb` is the recorded area as it looked at the end.
+pub fn add_video(app: &AppHandle, path: &std::path::Path, seconds: f64, (width, height): (u32, u32), thumb: Option<&image::RgbaImage>) -> Result<(), String> {
+    let now = chrono::Local::now();
+    let id = next_id(now);
+    let d = dir(app);
+    fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+    if let Some(t) = thumb {
+        let view = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(t.width(), t.height(), t.as_raw()).ok_or("bad image size")?;
+        save_thumb(&view, d.join(format!("{id}.thumb.png")))?;
+    }
+    let video = Some(path.display().to_string());
+    push(app, Entry { id, created: now.timestamp_millis(), width, height, video, seconds, ..Default::default() })
 }
 
 /// Apply the retention setting to everything (also called when the setting changes).
@@ -125,12 +156,23 @@ pub fn prune(app: &AppHandle) {
     let _ = store(app, &entries);
 }
 
-/// Newest first.
+/// Newest first. Recordings whose MP4 was moved or deleted outside the app are left out.
 pub fn list(app: &AppHandle) -> Vec<Entry> {
     let _lock = INDEX.lock().unwrap();
     let mut entries = load(app).unwrap_or_default();
+    entries.retain(|e| e.video.as_ref().is_none_or(|v| std::path::Path::new(v).exists()));
     entries.reverse();
     entries
+}
+
+fn entry(app: &AppHandle, id: &str) -> Result<Entry, String> {
+    let _lock = INDEX.lock().unwrap();
+    load(app)?.into_iter().find(|e| e.id == id).ok_or_else(|| "not found".into())
+}
+
+/// A recording's MP4, or None for a screenshot.
+pub fn video_path(app: &AppHandle, id: &str) -> Result<Option<PathBuf>, String> {
+    Ok(entry(app, id)?.video.map(PathBuf::from))
 }
 
 pub fn set_star(app: &AppHandle, id: &str, starred: bool) -> Result<(), String> {
@@ -147,6 +189,13 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<(), String> {
     }
     let _lock = INDEX.lock().unwrap();
     let mut entries = load(app)?;
+    // A recording's MP4 goes to the Recycle Bin first; if that fails, nothing is removed.
+    if let Some(v) = entries.iter().find(|e| e.id == id).and_then(|e| e.video.as_ref()) {
+        let v = std::path::Path::new(v);
+        if v.exists() {
+            crate::os::trash(v)?;
+        }
+    }
     entries.retain(|e| e.id != id);
     remove_files(app, id);
     store(app, &entries)
@@ -161,8 +210,12 @@ pub fn image_path(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
     p.exists().then_some(p).ok_or_else(|| "file missing".into())
 }
 
-/// A file the History window may load: `<id>.png` or `<id>.thumb.png`, nothing else.
+/// A file the Gallery may load: `<id>.png`, `<id>.thumb.png`, or `<id>.mp4` (a recording,
+/// wherever it was saved), nothing else.
 pub fn file_for(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
+    if let Some(id) = name.strip_suffix(".mp4").filter(|id| valid_id(id)) {
+        return video_path(app, id)?.ok_or_else(|| "not a recording".into());
+    }
     image_name_ok(name).then(|| dir(app).join(name)).ok_or_else(|| "not a history image".into())
 }
 
@@ -184,7 +237,7 @@ mod tests {
     }
 
     fn entry(id: &str, days_old: i64, starred: bool) -> Entry {
-        Entry { id: id.into(), created: 100 * 86_400_000 - days_old * 86_400_000, width: 1, height: 1, text: String::new(), starred }
+        Entry { id: id.into(), created: 100 * 86_400_000 - days_old * 86_400_000, width: 1, height: 1, starred, ..Default::default() }
     }
 
     #[test]

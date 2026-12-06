@@ -1,21 +1,38 @@
-/* History window, Material 3. Shared tokens with Settings (theme.css). */
-@import "./theme.css";
+/* Gallery page in Settings: every screenshot and recording. Material 3, tokens from theme.css. */
 
 :root {
   --mark: var(--md-sys-color-tertiary-container);
   --on-mark: var(--md-sys-color-on-tertiary-container);
 }
 
-/* Top app bar: search bar, a filter chip and the count. */
-header {
+/* The Gallery uses the window's width, not the settings column. */
+.page[data-page="gallery"] {
+  max-width: 1200px;
+}
+
+/* Sticky bar: search, filter chips and the count. Pinned to main's top edge (its padding is 28px). */
+.gallery-bar {
   position: sticky;
-  top: 0;
+  top: -28px;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  padding: 12px 24px;
+  gap: 8px 12px;
+  margin: -28px -36px 0;
+  padding: 28px 36px 12px;
   background: var(--md-sys-color-surface);
+}
+
+.gallery-bar h1 {
+  flex-basis: 100%;
+  margin-bottom: 4px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 /* M3 search bar: full pill on surface-container-high. */
@@ -24,8 +41,9 @@ header {
   display: flex;
   align-items: center;
   gap: 12px;
-  max-width: 560px;
-  height: 48px;
+  min-width: 220px;
+  max-width: 420px;
+  height: 44px;
   padding: 0 20px 0 16px;
   box-sizing: border-box;
   border-radius: var(--md-sys-shape-corner-full);
@@ -142,9 +160,9 @@ header {
 
 #grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
   gap: 16px;
-  padding: 8px 24px 32px;
+  padding: 8px 0 8px;
 }
 
 /* Filled card on the tonal step above the page. */
@@ -165,7 +183,8 @@ header {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 152px;
+  position: relative;
+  height: 140px;
   margin: 8px 8px 0;
   padding: 0;
   border: 0;
@@ -186,6 +205,53 @@ header {
   transform: scale(1.03);
 }
 
+/* A recording: a play badge in the middle and its length in the corner. */
+.thumb.video {
+  cursor: pointer;
+}
+
+.thumb .play {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: color-mix(in srgb, #000 55%, transparent);
+  color: #fff;
+  transition: transform 200ms var(--md-sys-motion-easing-emphasized), background-color 150ms;
+}
+
+.thumb .play svg {
+  width: 20px;
+  height: 20px;
+  margin-left: 3px;
+  fill: currentColor;
+}
+
+.thumb.video:hover .play {
+  transform: scale(1.08);
+  background: color-mix(in srgb, #000 70%, transparent);
+}
+
+.thumb .length {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, #000 65%, transparent);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* No thumbnail (an older recording): the play badge on the plain tile. */
+.thumb img.missing {
+  display: none;
+}
+
 .meta {
   display: flex;
   align-items: center;
@@ -195,6 +261,7 @@ header {
 
 .meta time {
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .meta .dims {
@@ -265,7 +332,7 @@ header {
 
 .actions button {
   height: 32px;
-  padding: 0 10px;
+  padding: 0 9px;
   border: 0;
   border-radius: var(--md-sys-shape-corner-full);
   background: none;
@@ -301,7 +368,7 @@ header {
 }
 
 #empty {
-  margin: 96px auto;
+  margin: 72px auto;
   max-width: 360px;
   text-align: center;
   color: var(--md-sys-color-on-surface-variant);
@@ -309,7 +376,7 @@ header {
 }
 
 /* Snackbar */
-#toast {
+#gallery-toast {
   position: fixed;
   left: 50%;
   bottom: 24px;
@@ -340,7 +407,7 @@ header {
 
   position: fixed;
   inset: 0;
-  z-index: 2;
+  z-index: 3;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -351,7 +418,8 @@ header {
   animation: fade 150ms ease-out;
 }
 
-#viewer-img {
+#viewer-img,
+#viewer-video {
   max-width: 100%;
   max-height: calc(100% - 64px);
   object-fit: contain;
@@ -424,6 +492,11 @@ header {
 .viewer-bar button:disabled {
   opacity: 0.38;
   cursor: default;
+}
+
+#viewer-video {
+  min-width: min(480px, 100%);
+  background: #000;
 }
 
 #viewer-info {

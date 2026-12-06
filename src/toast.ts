@@ -123,7 +123,7 @@ pause.addEventListener("click", (e) => {
 });
 const openHistory = () => {
   // A video's card shows the file in its folder; a screenshot's opens History.
-  void invoke(reveal ? "record_reveal" : "open_history_window");
+  void invoke(reveal ? "record_reveal" : "open_gallery_window");
   leave();
 };
 open.addEventListener("click", (e) => {

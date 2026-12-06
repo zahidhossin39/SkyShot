@@ -13,7 +13,7 @@ Status, what's released and the hand-test list: SPEC.md §11.
 
 Before each run:
 1. Start the dev server (`npm run dev`, or `npm run tauri dev`) and stop it when done; a leftover one holds port 1430.
-2. Open `http://localhost:1430/dev/mock-overlay.html`, `/dev/mock-history.html`, `/dev/mock-settings.html` or `/dev/mock-toast.html` (`__emit(event, payload)` fires Rust events). They fake Tauri and load the real page's markup, so they never go stale.
+2. Open `http://localhost:1430/dev/mock-overlay.html`, `/dev/mock-settings.html` (`#gallery` opens the Gallery) or `/dev/mock-toast.html` (`__emit(event, payload)` fires Rust events). They fake Tauri and load the real page's markup, so they never go stale.
 3. Make sure the pane is showing (`tabs_select`). A hidden pane has `innerWidth` 0, freezes animation frames and times scripts out after 45 s.
 4. Start each script with `await window.__ready`, which resolves once the frame or the grid is drawn.
 5. Drive input with dispatched events in physical px divided by `scale()`. Trust `javascript_tool` values over screenshots; the pane scales oddly and screenshots can be stale.
