@@ -61,13 +61,6 @@ nav {
 }
 
 /* Drawer item: full pill, active indicator in secondary-container. */
-/* Gallery sits above the settings pages. */
-.nav-sep {
-  height: 1px;
-  margin: 6px 16px;
-  background: var(--md-sys-color-outline-variant);
-}
-
 nav button {
   position: relative;
   display: flex;
