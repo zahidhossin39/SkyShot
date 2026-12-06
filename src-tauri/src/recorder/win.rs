@@ -2,10 +2,12 @@
 //! writer, all on one D3D11 device (no CPU copies). See mod.rs for why DXGI, not WGC.
 
 use super::gpu_cursor::CursorPass;
+use super::mix::{Block, Mixer, RATE, to_pcm16};
+use super::wasapi::Source as AudioSource;
 use super::{Caps, Codec, Encoder, Monitor, Plan};
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 use std::time::{Duration, Instant};
@@ -24,7 +26,8 @@ use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SA
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::core::{GUID, HSTRING, Interface, PCWSTR};
 
 type R<T> = windows::core::Result<T>;
@@ -216,16 +219,26 @@ pub struct Recording {
     thread: Option<std::thread::JoinHandle<Result<Stats, String>>>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// Write nothing while the picture doesn't change (variable frame rate, lightest);
+    /// otherwise repeat the last frame (constant frame rate, what editors like).
+    pub skip_still: bool,
+    pub mic: bool,
+    /// What plays through the speakers.
+    pub system_audio: bool,
+}
+
 impl Recording {
-    /// `skip_still`: write nothing while the picture doesn't change (variable frame rate,
-    /// lightest); otherwise repeat the last frame (constant frame rate, what editors like).
-    pub fn start(target: Target, plan: Plan, skip_still: bool, path: &std::path::Path) -> Result<Self, String> {
+    /// With both mic and PC sound the file gets three audio tracks: the mix (what players
+    /// play), the mic alone, PC sound alone (for rebalancing in an editor).
+    pub fn start(target: Target, plan: Plan, opts: Options, path: &std::path::Path) -> Result<Self, String> {
         let (stop, paused) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let (ready_tx, ready_rx) = mpsc::channel();
         let path = path.to_path_buf();
         let (s, p) = (stop.clone(), paused.clone());
-        let thread = std::thread::spawn(move || run(target, plan, skip_still, &path, &s, &p, ready_tx));
-        // Setup errors (no such monitor, encoder refused) come back here, not later.
+        let thread = std::thread::spawn(move || run(target, plan, opts, &path, &s, &p, ready_tx));
+        // Setup errors (no such monitor, encoder refused, no mic) come back here, not later.
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Self { stop, paused, thread: Some(thread) }),
             Ok(Err(e)) => Err(e),
@@ -387,7 +400,7 @@ impl Grabber {
 
 type Setup = (ID3D11Device, ID3D11DeviceContext, Grabber, IMFSinkWriter, Frame);
 
-fn setup(target: &Target, plan: &Plan, path: &std::path::Path) -> Result<Setup, String> {
+fn setup(target: &Target, plan: &Plan, audio_tracks: usize, path: &std::path::Path) -> Result<Setup, String> {
     unsafe {
         let (device, ctx, grabber, (x, y, w, h)) = match target.source {
             Source::Screen { origin, area } => {
@@ -428,7 +441,7 @@ fn setup(target: &Target, plan: &Plan, path: &std::path::Path) -> Result<Setup, 
                 (device, ctx, Grabber::Window { pool, session, device: winrt, size }, (0, 0, w, h))
             }
         };
-        let writer = writer(&device, plan, (w, h), path).map_err(err)?;
+        let writer = writer(&device, plan, (w, h), audio_tracks, path).map_err(err)?;
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w,
             Height: h,
@@ -453,72 +466,179 @@ fn setup(target: &Target, plan: &Plan, path: &std::path::Path) -> Result<Setup, 
     }
 }
 
-fn run(
-    target: Target,
-    plan: Plan,
-    skip_still: bool,
-    path: &std::path::Path,
-    stop: &AtomicBool,
-    paused: &AtomicBool,
-    ready: mpsc::Sender<Result<(), String>>,
-) -> Result<Stats, String> {
+/// Now on the performance counter, in 100 ns units (what WASAPI stamps packets with).
+fn qpc_now() -> u64 {
+    let (mut count, mut freq) = (0i64, 0i64);
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut count);
+        let _ = QueryPerformanceFrequency(&mut freq);
+    }
+    (count as u128 * 10_000_000 / freq.max(1) as u128) as u64
+}
+
+/// The audio thread: reads the sources every 10 ms, places their packets on the recording's
+/// timeline (`start` = performance-counter time of video frame 0, 0 until it's known) and
+/// sends mixed blocks to the video thread, which owns the file.
+fn audio(mics: &[bool], start: &AtomicU64, stop: &AtomicBool, paused: &AtomicBool, ready: mpsc::Sender<Result<(), String>>, out: mpsc::Sender<Block>) {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let opened = mics
+        .iter()
+        .map(|&mic| {
+            AudioSource::open(mic).map_err(|e| format!("Couldn't open {}: {}", if mic { "the microphone" } else { "PC sound" }, e.message()))
+        })
+        .collect::<Result<Vec<_>, _>>();
+    let mut sources = match opened {
+        Ok(s) => {
+            let _ = ready.send(Ok(()));
+            s
+        }
+        Err(e) => {
+            let _ = ready.send(Err(e));
+            return;
+        }
+    };
+    let mut mixer = Mixer::new(sources.len());
+    let (mut paused_total, mut pause_from, mut retry_at) = (0u64, None::<u64>, 0u64);
+    let mut broken = vec![false; sources.len()];
+    loop {
+        let stopping = stop.load(Ordering::SeqCst);
+        let now = qpc_now();
+        match (paused.load(Ordering::SeqCst), pause_from) {
+            (true, None) => pause_from = Some(now),
+            (false, Some(p)) => {
+                paused_total += now - p;
+                pause_from = None;
+            }
+            _ => {}
+        }
+        let t0 = start.load(Ordering::SeqCst);
+        // Timeline frame of a performance-counter time (paused time taken out).
+        let pos = |t: u64| (t as i64 - t0 as i64 - paused_total as i64) * RATE as i64 / 10_000_000;
+        for (i, source) in sources.iter_mut().enumerate() {
+            let lane = &mut mixer.lanes[i];
+            let keep = t0 != 0 && pause_from.is_none();
+            if source.read(&mut |t, data| if keep { lane.place(pos(t), data) }).is_err() {
+                broken[i] = true; // unplugged or switched device
+            }
+        }
+        if broken.contains(&true) && now >= retry_at {
+            for (i, b) in broken.iter_mut().enumerate() {
+                *b = *b && sources[i].reopen().is_err();
+            }
+            retry_at = now + 5_000_000;
+        }
+        if t0 != 0 && pause_from.is_none() {
+            let now_pos = pos(now).max(0) as u64;
+            for lane in &mut mixer.lanes {
+                // Silence for a source that sends nothing (loopback while no app plays sound,
+                // a device being reopened). Kept 50 ms behind, so late packets still fit.
+                if stopping {
+                    lane.fill_to(now_pos);
+                } else if now_pos > lane.end() + RATE / 10 {
+                    lane.fill_to(now_pos - RATE / 20);
+                }
+            }
+        }
+        while let Some(block) = mixer.take() {
+            if out.send(block).is_err() {
+                return;
+            }
+        }
+        if stopping {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn run(target: Target, plan: Plan, opts: Options, path: &std::path::Path, stop: &AtomicBool, paused: &AtomicBool, ready: mpsc::Sender<Result<(), String>>) -> Result<Stats, String> {
     // Window capture is a WinRT API; fails harmlessly if this thread is already initialized.
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     let _mf = Mf::start()?;
-    let (device, ctx, mut grabber, writer, frame) = match setup(&target, &plan, path) {
-        Ok(v) => {
-            let _ = ready.send(Ok(()));
-            v
-        }
-        Err(e) => {
-            let _ = ready.send(Err(e.clone()));
-            return Err(e);
-        }
+    // Lanes in this order give tracks: mix, mic, PC sound.
+    let mics: Vec<bool> = [opts.mic.then_some(true), opts.system_audio.then_some(false)].into_iter().flatten().collect();
+    let fail = |e: String| {
+        let _ = ready.send(Err(e.clone()));
+        Err(e)
     };
+    let (device, ctx, mut grabber, writer, frame) = match setup(&target, &plan, Mixer::tracks(mics.len()), path) {
+        Ok(v) => v,
+        Err(e) => return fail(e),
+    };
+    let (start_qpc, audio_stop) = (AtomicU64::new(0), AtomicBool::new(false));
+    std::thread::scope(|scope| {
+        let (block_tx, blocks) = mpsc::channel::<Block>();
+        let audio_thread = if mics.is_empty() {
+            None
+        } else {
+            let (audio_ready, audio_ready_rx) = mpsc::channel();
+            let h = scope.spawn(|| audio(&mics, &start_qpc, &audio_stop, paused, audio_ready, block_tx));
+            if let Err(e) = audio_ready_rx.recv().unwrap_or_else(|_| Err("The audio thread crashed".into())) {
+                grabber.close();
+                drop(writer);
+                let _ = std::fs::remove_file(path);
+                return fail(e);
+            }
+            Some(h)
+        };
+        let _ = ready.send(Ok(()));
 
-    let tick = Duration::from_nanos(1_000_000_000 / plan.fps as u64);
-    // Sample times are in 100 ns units; computed per frame so 1/60 s doesn't round and drift.
-    let at = |n: i64| n * 10_000_000 / plan.fps as i64;
-    let mut stats = Stats::default();
-    let start = Instant::now();
-    let mut due = start;
-    let (mut active, mut slot, mut have, mut dirty) = (0i64, 0usize, false, false);
-    let result = loop {
-        if stop.load(Ordering::SeqCst) {
-            break Ok(());
-        }
-        let wait = due.saturating_duration_since(Instant::now()).as_millis() as u32;
-        match unsafe { grabber.grab(&device, &ctx, &frame, wait, &mut stats) } {
-            Ok((got, changed)) => {
-                have |= got;
-                dirty |= changed;
+        let tick = Duration::from_nanos(1_000_000_000 / plan.fps as u64);
+        // Sample times are in 100 ns units; computed per frame so 1/60 s doesn't round and drift.
+        let at = |n: i64| n * 10_000_000 / plan.fps as i64;
+        let mut stats = Stats::default();
+        let start = Instant::now();
+        start_qpc.store(qpc_now(), Ordering::SeqCst);
+        let mut due = start;
+        let (mut active, mut slot, mut have, mut dirty) = (0i64, 0usize, false, false);
+        let mut result = loop {
+            if stop.load(Ordering::SeqCst) {
+                break Ok(());
             }
-            Err(e) => break Err(e),
-        }
-        std::thread::sleep(due.saturating_duration_since(Instant::now()));
-        due += tick;
-        if paused.load(Ordering::SeqCst) {
-            continue; // paused time is left out of the video
-        }
-        let changed = std::mem::take(&mut dirty);
-        if have && changed {
-            // A new texture each time: the encoder may still be reading the previous ones.
-            slot = (slot + 1) % RING;
-            unsafe {
-                ctx.CopyResource(&frame.ring[slot], &frame.clean);
-                grabber.draw_pointer(&ctx, &frame.views[slot], frame.area);
+            let wait = due.saturating_duration_since(Instant::now()).as_millis() as u32;
+            match unsafe { grabber.grab(&device, &ctx, &frame, wait, &mut stats) } {
+                Ok((got, changed)) => {
+                    have |= got;
+                    dirty |= changed;
+                }
+                Err(e) => break Err(e),
             }
-        }
-        if have && (changed || !skip_still) {
-            if changed { stats.fresh += 1 } else { stats.repeated += 1 }
-            if let Err(e) = unsafe { write(&writer, &frame.ring[slot], at(active), at(active + 1) - at(active)) } {
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            due += tick;
+            if let Err(e) = blocks.try_iter().try_for_each(|b| unsafe { write_audio(&writer, &b) }) {
                 break Err(err(e));
             }
+            if paused.load(Ordering::SeqCst) {
+                continue; // paused time is left out of the video
+            }
+            let changed = std::mem::take(&mut dirty);
+            if have && changed {
+                // A new texture each time: the encoder may still be reading the previous ones.
+                slot = (slot + 1) % RING;
+                unsafe {
+                    ctx.CopyResource(&frame.ring[slot], &frame.clean);
+                    grabber.draw_pointer(&ctx, &frame.views[slot], frame.area);
+                }
+            }
+            if have && (changed || !opts.skip_still) {
+                if changed { stats.fresh += 1 } else { stats.repeated += 1 }
+                if let Err(e) = unsafe { write(&writer, &frame.ring[slot], at(active), at(active + 1) - at(active)) } {
+                    break Err(err(e));
+                }
+            }
+            active += 1;
+        };
+        // The audio thread pads every track to now and hands over its last blocks.
+        audio_stop.store(true, Ordering::SeqCst);
+        if let Some(h) = audio_thread {
+            let _ = h.join();
         }
-        active += 1;
-    };
-    grabber.close();
-    finalize(&writer, stats, start, result)
+        if result.is_ok() {
+            result = blocks.try_iter().try_for_each(|b| unsafe { write_audio(&writer, &b) }).map_err(err);
+        }
+        grabber.close();
+        finalize(&writer, stats, start, result)
+    })
 }
 
 fn finalize(writer: &IMFSinkWriter, mut stats: Stats, start: Instant, result: Result<(), String>) -> Result<Stats, String> {
@@ -527,7 +647,19 @@ fn finalize(writer: &IMFSinkWriter, mut stats: Stats, start: Instant, result: Re
     result.and(fin).map(|_| stats)
 }
 
-unsafe fn writer(device: &ID3D11Device, plan: &Plan, (w, h): (u32, u32), path: &std::path::Path) -> R<IMFSinkWriter> {
+fn audio_type(sub: &GUID) -> R<IMFMediaType> {
+    unsafe {
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
+        t.SetGUID(&MF_MT_SUBTYPE, sub)?;
+        t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
+        t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE as u32)?;
+        t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2)?;
+        Ok(t)
+    }
+}
+
+unsafe fn writer(device: &ID3D11Device, plan: &Plan, (w, h): (u32, u32), audio_tracks: usize, path: &std::path::Path) -> R<IMFSinkWriter> {
     unsafe {
         let mut token = 0u32;
         let mut manager = None;
@@ -549,6 +681,16 @@ unsafe fn writer(device: &ID3D11Device, plan: &Plan, (w, h): (u32, u32), path: &
         let stream = writer.AddStream(&out)?;
         // Input is the captured size; if the plan is smaller, Media Foundation scales on the GPU.
         writer.SetInputMediaType(stream, &video_type(&MFVideoFormat_ARGB32, w, h, plan.fps)?, None)?;
+        // Audio streams 1.. : AAC-LC 192 kbps (plays and edits everywhere), fed 16-bit PCM.
+        for _ in 0..audio_tracks {
+            let aac = audio_type(&MFAudioFormat_AAC)?;
+            aac.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+            let s = writer.AddStream(&aac)?;
+            let pcm = audio_type(&MFAudioFormat_PCM)?;
+            pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
+            pcm.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE as u32 * 4)?;
+            writer.SetInputMediaType(s, &pcm, None)?;
+        }
         writer.BeginWriting()?;
         Ok(writer)
     }
@@ -564,4 +706,25 @@ unsafe fn write(writer: &IMFSinkWriter, tex: &ID3D11Texture2D, time: i64, dur: i
         sample.SetSampleDuration(dur)?;
         writer.WriteSample(0, &sample)
     }
+}
+
+unsafe fn write_audio(writer: &IMFSinkWriter, block: &Block) -> R<()> {
+    let ticks = |frames: u64| (frames as u128 * 10_000_000 / RATE as u128) as i64;
+    for (i, track) in block.tracks.iter().enumerate() {
+        let bytes = to_pcm16(track);
+        unsafe {
+            let buffer = MFCreateMemoryBuffer(bytes.len() as u32)?;
+            let mut p = std::ptr::null_mut();
+            buffer.Lock(&mut p, None, None)?;
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+            buffer.Unlock()?;
+            buffer.SetCurrentLength(bytes.len() as u32)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buffer)?;
+            sample.SetSampleTime(ticks(block.start))?;
+            sample.SetSampleDuration(ticks(block.start + block.frames as u64) - ticks(block.start))?;
+            writer.WriteSample(1 + i as u32, &sample)?;
+        }
+    }
+    Ok(())
 }

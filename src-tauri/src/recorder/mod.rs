@@ -11,10 +11,13 @@
 
 #[cfg(windows)]
 mod gpu_cursor;
+pub mod mix;
+#[cfg(windows)]
+mod wasapi;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{probe, window_size, Recording, Source, Stats, Target};
+pub use win::{probe, window_size, Options, Recording, Source, Stats, Target};
 
 use serde::Serialize;
 

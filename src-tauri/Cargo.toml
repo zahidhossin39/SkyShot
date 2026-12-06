@@ -64,8 +64,10 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
   "Win32_Media_MediaFoundation",
   "Win32_System_Com",
+  "Win32_System_Performance",
   "Win32_System_Variant",
   # Recording one window (Windows.Graphics.Capture): sees it even when covered.
   "Graphics_Capture",

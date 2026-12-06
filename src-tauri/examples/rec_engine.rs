@@ -3,7 +3,7 @@
 //!   rec_engine <secs> <out.mp4> [key=value ...]
 //! keys: quality=low|standard|high|max  fps=N  codec=h264|hevc|av1  maxh=N  area=x,y,w,h
 //!       vfr=1  cpu=1 (only software encoders)  pause=a-b (seconds)  cursor=0 (leave it out)
-//!       window=<hwnd> (record one window)
+//!       window=<hwnd> (record one window)  mic=1  sound=1 (PC sound)
 
 #[cfg(windows)]
 fn main() -> Result<(), String> {
@@ -57,7 +57,7 @@ fn main() -> Result<(), String> {
     println!("plan: {} {}x{} {} fps {:.1} Mbps ({})", if plan.encoder.hardware { "GPU" } else { "CPU" }, plan.width, plan.height, plan.fps, plan.bitrate as f64 / 1e6, plan.encoder.name);
     // Primary monitor is at (0,0) in desktop coordinates.
     let source = window.map_or(Source::Screen { origin: (0, 0), area }, Source::Window);
-    let rec = Recording::start(Target { source, cursor: kv("cursor").as_deref() != Some("0") }, plan, kv("vfr").is_some(), &out)?;
+    let rec = Recording::start(Target { source, cursor: kv("cursor").as_deref() != Some("0") }, plan, Options { skip_still: kv("vfr").is_some(), mic: kv("mic").is_some(), system_audio: kv("sound").is_some() }, &out)?;
     let start = std::time::Instant::now();
     let pause = kv("pause").map(|p| {
         let (a, b) = p.split_once('-').unwrap();
