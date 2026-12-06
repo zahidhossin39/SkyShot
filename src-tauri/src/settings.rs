@@ -137,11 +137,26 @@ pub fn exists(app: &AppHandle) -> bool {
     file(app).exists()
 }
 
+/// Settings from the file's contents. A file that exists but can't be read or parsed (locked
+/// by antivirus, hand-edited, written by a newer version) gives defaults that keep History
+/// forever: the 30-day default would make the startup prune delete shots the user kept.
+/// Returns whether the file was unusable.
+fn parse(read: std::io::Result<String>) -> (Settings, bool) {
+    match read.map(|s| serde_json::from_str::<Settings>(&s)) {
+        Ok(Ok(s)) => (s, false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Settings::default(), false),
+        _ => (Settings { history_days: 0, ..Settings::default() }, true),
+    }
+}
+
 pub fn load(app: &AppHandle) -> Settings {
-    let mut s: Settings = fs::read_to_string(file(app))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let path = file(app);
+    let (mut s, bad) = parse(fs::read_to_string(&path));
+    if bad {
+        // Keep the user's file: the next change would otherwise write defaults over it.
+        let _ = fs::copy(&path, path.with_extension("json.bad"));
+        crate::log!("[settings] {} unreadable; using defaults (kept a copy as settings.json.bad)", path.display());
+    }
     if fix_for_mac(&mut s, cfg!(target_os = "macos")) {
         let _ = save(app, &s);
     }
@@ -210,6 +225,19 @@ mod tests {
         // A file without them (hand-edited) gets this system's defaults.
         let s: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!((s.hotkey_capture.as_str(), s.hotkey_text.as_str()), system_hotkeys());
+    }
+
+    #[test]
+    fn unreadable_settings_keep_history_forever() {
+        use std::io::{Error, ErrorKind};
+        let (s, bad) = parse(Err(Error::from(ErrorKind::NotFound)));
+        assert!(!bad && s.history_days == 30, "first run gets the normal default");
+        for read in [Err(Error::from(ErrorKind::PermissionDenied)), Ok(r#"{"historyDays":"30"}"#.into()), Ok("{\"hotkeyCapture\":".into())] {
+            let (s, bad) = parse(read);
+            assert!(bad && s.history_days == 0, "an unusable file must not shorten retention");
+        }
+        let (s, bad) = parse(Ok(r#"{"historyDays":7}"#.into()));
+        assert!(!bad && s.history_days == 7);
     }
 
     #[test]
