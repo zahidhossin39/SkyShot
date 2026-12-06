@@ -50,6 +50,9 @@ mod imp {
         monitor: usize,
         area: (u32, u32, u32, u32),
         warning: Option<String>,
+        /// The thread updating the bar's timer; Stop waits for it so its last update can't
+        /// land on top of the "Saving" card.
+        ticker: Option<std::thread::JoinHandle<()>>,
     }
 
     impl Active {
@@ -198,18 +201,23 @@ mod imp {
             path.display()
         );
         let label = format!("{}×{} · {} fps", plan.width, plan.height, plan.fps);
-        *slot = Some(Active { rec, path, started: Instant::now(), paused_since: None, paused_total: Duration::ZERO, label, monitor, area, warning });
+        let started = Instant::now();
+        *slot = Some(Active { rec, path, started, paused_since: None, paused_total: Duration::ZERO, label, monitor, area, warning, ticker: None });
         drop(slot);
         crate::tray::refresh_labels(app);
         show_bar(app);
         let app = app.clone();
-        std::thread::spawn(move || {
-            // The timer on the bar. Ends when the recording does.
-            while active() {
+        // The timer on the bar. Ends with this recording (not a next one started quickly).
+        let mine = move || ACTIVE.lock().unwrap().as_ref().is_some_and(|a| a.started == started);
+        let ticker = std::thread::spawn(move || {
+            while mine() {
                 std::thread::sleep(Duration::from_millis(500));
                 show_bar(&app);
             }
         });
+        if let Some(a) = ACTIVE.lock().unwrap().as_mut().filter(|a| a.started == started) {
+            a.ticker = Some(ticker);
+        }
         Ok(())
     }
 
@@ -247,12 +255,17 @@ mod imp {
     /// Stops and saves: the file is finished (a few seconds for long recordings), copied to the
     /// clipboard as a file (paste into Explorer, a chat, an upload page), and a card shows it.
     pub fn stop(app: &AppHandle) {
-        let Some(a) = ACTIVE.lock().unwrap().take() else { return };
+        let Some(mut a) = ACTIVE.lock().unwrap().take() else { return };
+        // Nothing more goes into the video while the timer thread winds down (up to 0.5 s).
+        a.rec.set_paused(true);
+        let length = a.elapsed();
         crate::tray::refresh_labels(app);
         let app = app.clone();
         std::thread::spawn(move || {
+            if let Some(t) = a.ticker.take() {
+                let _ = t.join();
+            }
             toast::progress(&app, "Saving the recording", "Finishing the video file…", false);
-            let length = a.elapsed();
             let (path, monitor, area) = (a.path.clone(), a.monitor, a.area);
             match a.rec.stop() {
                 Ok(stats) => {
