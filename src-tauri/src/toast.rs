@@ -21,7 +21,8 @@ const MARGIN: f64 = 12.0;
 #[serde(rename_all = "camelCase")]
 pub struct Toast {
     /// "progress" (spinner, stays up), "done" (tick), "info", "error", "recording" (the
-    /// Stop / Pause bar of a screen recording, stays up).
+    /// Stop / Pause bar of a screen recording: up a few seconds at the start and when the
+    /// tray icon is clicked).
     pub kind: &'static str,
     pub title: String,
     pub body: String,
@@ -33,6 +34,8 @@ pub struct Toast {
     pub paused: bool,
     /// Done card for a video: clicking it shows the file in its folder (not History).
     pub reveal: bool,
+    /// Only refreshes a card already on screen (the recording timer); never brings one back.
+    pub refresh: bool,
 }
 
 /// Pre-create the hidden window (setup runs on the main thread; building windows from other
@@ -91,6 +94,14 @@ pub fn show(app: &AppHandle, toast: Toast) {
         let _ = win.show();
     }
     let _ = win.emit_to(LABEL, "toast", toast);
+}
+
+/// Updates the card only if it's showing (the page drops it if the card is on its way out).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn update(app: &AppHandle, toast: Toast) {
+    if let Some(win) = window(app).filter(|w| w.is_visible().unwrap_or(false)) {
+        let _ = win.emit_to(LABEL, "toast", Toast { refresh: true, ..toast });
+    }
 }
 
 pub fn hide(app: &AppHandle) {

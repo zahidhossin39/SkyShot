@@ -1,7 +1,9 @@
 //! Screen recording in the app (SPEC.md "Screen recording"). Started from the capture screen
-//! (Record button, or the record hotkey which opens it in record mode) or the tray. The
-//! notification card is the Stop / Pause bar: it's excluded from capture, so it never shows
-//! in the video. The engine is `recorder`.
+//! (Record button, or the record hotkey which opens it in record mode) or the tray. Nothing
+//! stays on screen while recording: the notification card (Pause / Stop, excluded from
+//! capture) shows for a few seconds at the start and when the tray icon is clicked; the tray
+//! icon carries a red dot (amber when paused); an area recording gets click-through corners
+//! (`recframe.html`). The record hotkey stops, `hotkeys::PAUSE` pauses. The engine is `recorder`.
 
 use crate::{settings, state::AppState};
 use serde::Serialize;
@@ -66,6 +68,50 @@ mod imp {
     /// The last saved video, for the done card's "show in folder".
     static LAST: Mutex<Option<PathBuf>> = Mutex::new(None);
     static CAPS: OnceLock<Caps> = OnceLock::new();
+
+    /// The corners around an area recording: click-through, excluded from capture.
+    const FRAME: &str = "recframe";
+    /// The frame window is this much bigger than the area on each side (physical px).
+    const FRAME_PAD: i32 = 3;
+
+    /// Pre-created hidden, like the notification card (windows are built on the main thread).
+    pub fn create_frame(app: &AppHandle) {
+        let built = tauri::WebviewWindowBuilder::new(app, FRAME, tauri::WebviewUrl::App("recframe.html".into()))
+            .title("Sky Shot recording frame")
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false)
+            .focusable(false)
+            .content_protected(true)
+            .visible(false)
+            .build();
+        match built {
+            Ok(w) => {
+                let _ = w.set_ignore_cursor_events(true);
+            }
+            Err(e) => crate::log!("[record] frame window failed: {e}"),
+        }
+    }
+
+    /// Shows the frame around `area` (screen px), hides it on `None`.
+    fn frame(app: &AppHandle, area: Option<(i32, i32, u32, u32)>) {
+        let Some(w) = app.get_webview_window(FRAME) else { return };
+        match area {
+            Some((x, y, aw, ah)) => {
+                let _ = w.set_position(tauri::PhysicalPosition::new(x - FRAME_PAD, y - FRAME_PAD));
+                let _ = w.set_size(tauri::PhysicalSize::new(aw + 2 * FRAME_PAD as u32, ah + 2 * FRAME_PAD as u32));
+                let _ = w.eval("document.body.classList.remove('paused')");
+                let _ = w.show();
+            }
+            None => {
+                let _ = w.hide();
+            }
+        }
+    }
 
     pub fn active() -> bool {
         ACTIVE.lock().unwrap().is_some()
@@ -205,15 +251,22 @@ mod imp {
         let started = Instant::now();
         *slot = Some(Active { rec, path, started, paused_since: None, paused_total: Duration::ZERO, label, monitor, area, warning, ticker: None });
         drop(slot);
-        crate::tray::refresh_labels(app);
-        show_bar(app);
+        // The Pause hotkey exists only while recording; this also relabels the tray menu.
+        crate::hotkeys::register_all(app);
+        crate::tray::set_recording(app, Some(false));
+        // Corners only for a dragged area: a whole screen or a window needs no outline.
+        if let Source::Screen { origin, area: Some((x, y, w, h)) } = source {
+            frame(app, Some((origin.0 + x as i32, origin.1 + y as i32, w, h)));
+        }
+        show_bar(app, false);
         let app = app.clone();
-        // The timer on the bar. Ends with this recording (not a next one started quickly).
+        // The timer on the card and the tray tooltip. Ends with this recording (not a next one
+        // started quickly).
         let mine = move || ACTIVE.lock().unwrap().as_ref().is_some_and(|a| a.started == started);
         let ticker = std::thread::spawn(move || {
             while mine() {
                 std::thread::sleep(Duration::from_millis(500));
-                show_bar(&app);
+                show_bar(&app, true);
             }
         });
         if let Some(a) = ACTIVE.lock().unwrap().as_mut().filter(|a| a.started == started) {
@@ -227,17 +280,27 @@ mod imp {
         if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
     }
 
-    fn show_bar(app: &AppHandle) {
-        let toast = {
+    /// The Pause / Stop card. `tick`: the timer moved, so only update a card that's showing
+    /// (and the tray tooltip); otherwise bring the card up for a few seconds.
+    fn show_bar(app: &AppHandle, tick: bool) {
+        let (toast, tip) = {
             let g = ACTIVE.lock().unwrap();
             let Some(a) = g.as_ref() else { return };
             let paused = a.paused_since.is_some();
-            // The timer in the title (the card is narrow with Pause and Stop beside it).
-            let title = format!("{} · {}", if paused { "Paused" } else { "Recording" }, clock(a.elapsed()));
-            let body = a.warning.clone().unwrap_or_else(|| a.label.clone());
-            toast::Toast { kind: "recording", title, body, stoppable: true, paused, ..Default::default() }
+            let state = format!("{} · {}", if paused { "Paused" } else { "Recording" }, clock(a.elapsed()));
+            let tip = format!("Sky Shot · {state} · {}", a.label);
+            let stop_key = crate::hotkeys::pretty(&app.state::<AppState>().settings.lock().unwrap().hotkey_record);
+            let keys = format!("{stop_key} stops · {} pauses", crate::hotkeys::pretty(crate::hotkeys::PAUSE));
+            let body = a.warning.clone().unwrap_or(keys);
+            (toast::Toast { kind: "recording", title: state, body, stoppable: true, paused, ..Default::default() }, tip)
         };
-        toast::show(app, toast);
+        crate::tray::set_tooltip(app, &tip);
+        if tick { toast::update(app, toast) } else { toast::show(app, toast) }
+    }
+
+    /// The tray icon was clicked while recording: Pause and Stop for a few seconds.
+    pub fn show_controls(app: &AppHandle) {
+        show_bar(app, false);
     }
 
     pub fn toggle_pause(app: &AppHandle) {
@@ -249,8 +312,13 @@ mod imp {
                 None => a.paused_since = Some(Instant::now()),
             }
             a.rec.set_paused(a.paused_since.is_some());
+            let paused = a.paused_since.is_some();
+            crate::tray::set_recording(app, Some(paused));
+            if let Some(w) = app.get_webview_window(FRAME) {
+                let _ = w.eval(format!("document.body.classList.toggle('paused', {paused})"));
+            }
         }
-        show_bar(app);
+        show_bar(app, false);
     }
 
     /// Stops and saves: the file is finished (a few seconds for long recordings), copied to the
@@ -260,7 +328,10 @@ mod imp {
         // Nothing more goes into the video while the timer thread winds down (up to 0.5 s).
         a.rec.set_paused(true);
         let length = a.elapsed();
-        crate::tray::refresh_labels(app);
+        crate::hotkeys::register_all(app);
+        crate::tray::set_recording(app, None);
+        crate::tray::set_tooltip(app, "");
+        frame(app, None);
         let app = app.clone();
         std::thread::spawn(move || {
             if let Some(t) = a.ticker.take() {
@@ -369,6 +440,8 @@ mod other {
         Err(NOT_YET.into())
     }
     pub fn toggle_pause(_: &AppHandle) {}
+    pub fn show_controls(_: &AppHandle) {}
+    pub fn create_frame(_: &AppHandle) {}
     pub fn stop(_: &AppHandle) {}
     pub fn finish_now() {}
     pub fn reveal_last() -> Result<(), String> {

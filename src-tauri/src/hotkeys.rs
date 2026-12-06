@@ -2,6 +2,11 @@ use crate::{capture, state::AppState, tray, Mode};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
 
+/// Pause / Resume while recording. Registered only during a recording, so the rest of the
+/// time Ctrl+Alt+P stays with other apps. shortcut: fixed, not in Settings; make it a setting
+/// if someone needs that key while recording.
+pub const PAUSE: &str = if cfg!(target_os = "macos") { "Alt+KeyP" } else { "Ctrl+Alt+KeyP" };
+
 pub fn parse(accel: &str) -> Result<Shortcut, String> {
     accel
         .parse::<Shortcut>()
@@ -74,6 +79,8 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
         } else {
             capture::start(app, Mode::Record);
         }
+    } else if parse(PAUSE).ok().as_ref() == Some(shortcut) {
+        crate::record::toggle_pause(app);
     }
 }
 
@@ -100,7 +107,9 @@ pub fn register_all(app: &AppHandle) {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     let settings = state.settings.lock().unwrap().clone();
-    for accel in [&settings.hotkey_capture, &settings.hotkey_text, &settings.hotkey_record] {
+    let pause = PAUSE.to_string();
+    let recording = crate::record::active().then_some(&pause);
+    for accel in [&settings.hotkey_capture, &settings.hotkey_text, &settings.hotkey_record].into_iter().chain(recording) {
         if let Ok(sc) = parse(accel)
             && let Err(e) = gs.register(sc) {
                 crate::log!("[hotkeys] could not register {accel}: {e}");
@@ -155,7 +164,7 @@ pub fn set(app: &AppHandle, action: &str, accel: &str) -> Result<(), String> {
         "record" => [&settings.hotkey_capture, &settings.hotkey_text],
         _ => return Err(format!("Unknown action {action}")),
     };
-    if others.iter().any(|o| parse(o).ok() == Some(new)) {
+    if others.iter().any(|o| parse(o).ok() == Some(new)) || parse(PAUSE).ok() == Some(new) {
         return Err("That shortcut is already used for another action.".into());
     }
 

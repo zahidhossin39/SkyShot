@@ -1,6 +1,7 @@
 // Sky Shot's notification card. Rust (toast.rs) shows the window and sends a "toast" event;
 // this page fills the card, animates it, and hides itself after a while (paused on hover).
-// Progress cards (scrolling capture) and the recording bar stay up until replaced.
+// Progress cards (scrolling capture) stay up until replaced. The recording bar shows for a few
+// seconds (at the start, and when the tray icon is clicked) so nothing sits on screen.
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -15,6 +16,8 @@ type Toast = {
   paused: boolean;
   /** Done card for a video: click shows it in its folder instead of opening History. */
   reveal: boolean;
+  /** Timer tick: update a card that's showing, never bring one back. */
+  refresh: boolean;
 };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -27,7 +30,7 @@ const open = $<HTMLButtonElement>("open");
 const pause = $<HTMLButtonElement>("pause");
 
 /** How long each kind stays up, ms. */
-const STAY_MS: Record<Toast["kind"], number> = { progress: 0, recording: 0, done: 5000, info: 4500, error: 8000 };
+const STAY_MS: Record<Toast["kind"], number> = { progress: 0, recording: 3500, done: 5000, info: 4500, error: 8000 };
 
 let timer = 0;
 let hovered = false;
@@ -68,6 +71,7 @@ const LEAVE_MS = 200;
 function show(t: Toast) {
   syncTheme();
   const fresh = card.hidden || card.classList.contains("leaving");
+  if (t.refresh && (fresh || kind !== t.kind)) return;
   card.classList.remove("leaving");
   const wasStopping = kind === t.kind && stop.disabled;
   kind = t.kind;
@@ -96,7 +100,8 @@ function show(t: Toast) {
     void card.offsetWidth;
     card.style.animation = "";
   }
-  schedule();
+  // A tick keeps the countdown going; it doesn't restart it.
+  if (!t.refresh) schedule();
 }
 
 card.addEventListener("mouseenter", () => {

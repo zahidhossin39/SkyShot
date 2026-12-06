@@ -1273,6 +1273,7 @@ pub fn run() {
             tap_key::set(handle, &app.state::<AppState>().settings.lock().unwrap().tap_key.clone());
             capture::warm_up(handle);
             toast::create(handle);
+            record::create_frame(handle);
             // Recordings cut off by a crash or power cut are saved now (record.rs).
             let h = handle.clone();
             std::thread::spawn(move || record::recover_leftovers(&h));

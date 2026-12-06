@@ -11,7 +11,7 @@ export default defineConfig(() => ({
   // 1. prevent Vite from obscuring rust errors
   clearScreen: false,
   // Pages: the capture overlay (one window per monitor), settings, the shelf of pinned shots,
-  // and the notification card (toast).
+  // the notification card (toast), and the corners around an area being recorded (recframe).
   build: {
     rollupOptions: {
       input: {
@@ -19,6 +19,7 @@ export default defineConfig(() => ({
         settings: "settings.html",
         shelf: "shelf.html",
         toast: "toast.html",
+        recframe: "recframe.html",
       },
     },
   },

@@ -1,0 +1,22 @@
+/* The recording frame: four corners, red while recording, amber while paused. The window is
+   3 px bigger than the area on each side, so the corners sit just outside it. */
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+i {
+  position: absolute;
+  width: 20px;
+  height: 20px;
+  border: 0 solid #ff3b30;
+}
+body.paused i {
+  border-color: #ffb020;
+}
+.tl { left: 0; top: 0; border-top-width: 3px; border-left-width: 3px; }
+.tr { right: 0; top: 0; border-top-width: 3px; border-right-width: 3px; }
+.bl { left: 0; bottom: 0; border-bottom-width: 3px; border-left-width: 3px; }
+.br { right: 0; bottom: 0; border-bottom-width: 3px; border-right-width: 3px; }
