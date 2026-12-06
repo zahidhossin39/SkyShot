@@ -111,7 +111,23 @@ pub fn save(app: &AppHandle, settings: &Settings) -> Result<(), String> {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(path, json).map_err(|e| e.to_string())
+    // Write then rename: a half-written file would load as defaults (30-day History), and the
+    // startup prune would then delete shots the user kept forever.
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+/// Change settings, save, and keep the in-memory copy in step. The lock is held through the
+/// save, so two changes at once (a Settings click and a shelf drag) can't undo each other.
+pub fn update(app: &AppHandle, change: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
+    let state = app.state::<crate::state::AppState>();
+    let mut current = state.settings.lock().unwrap();
+    let mut next = current.clone();
+    change(&mut next);
+    save(app, &next)?;
+    *current = next.clone();
+    Ok(next)
 }
 
 /// Folder screenshots are saved to, resolving the default when unset.

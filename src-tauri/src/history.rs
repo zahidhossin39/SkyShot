@@ -40,11 +40,18 @@ pub fn dir(app: &AppHandle) -> PathBuf {
     app.path().app_data_dir().expect("no app data dir").join("history")
 }
 
-fn load(app: &AppHandle) -> Vec<Entry> {
-    fs::read_to_string(dir(app).join("index.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+/// The index, or an error if it exists but can't be read. Never "empty" on a failed read:
+/// the next save would write that empty list over every older shot.
+fn load(app: &AppHandle) -> Result<Vec<Entry>, String> {
+    read_index(fs::read_to_string(dir(app).join("index.json")))
+}
+
+fn read_index(read: std::io::Result<String>) -> Result<Vec<Entry>, String> {
+    match read {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+        Err(e) => Err(format!("History index unreadable: {e}")),
+        Ok(s) => serde_json::from_str(&s).map_err(|e| format!("History index unreadable: {e}")),
+    }
 }
 
 fn store(app: &AppHandle, entries: &[Entry]) -> Result<(), String> {
@@ -96,7 +103,7 @@ pub fn add(app: &AppHandle, rgba: &[u8], width: u32, height: u32, png: &[u8]) ->
     let text = ocr::recognize(rgba, width, height).map(|o| o.text).unwrap_or_default();
 
     let _lock = INDEX.lock().unwrap();
-    let mut entries = load(app);
+    let mut entries = load(app).inspect_err(|_| remove_files(app, &id))?;
     entries.push(Entry { id, created: now.timestamp_millis(), width, height, text, starred: false });
     store(app, &entries)?;
     drop(_lock);
@@ -108,7 +115,7 @@ pub fn add(app: &AppHandle, rgba: &[u8], width: u32, height: u32, png: &[u8]) ->
 /// Apply the retention setting to everything (also called when the setting changes).
 pub fn prune(app: &AppHandle) {
     let _lock = INDEX.lock().unwrap();
-    let mut entries = load(app);
+    let Ok(mut entries) = load(app) else { return };
     let gone = expired(&entries, chrono::Local::now().timestamp_millis(), retention_days(app));
     if gone.is_empty() {
         return;
@@ -121,14 +128,14 @@ pub fn prune(app: &AppHandle) {
 /// Newest first.
 pub fn list(app: &AppHandle) -> Vec<Entry> {
     let _lock = INDEX.lock().unwrap();
-    let mut entries = load(app);
+    let mut entries = load(app).unwrap_or_default();
     entries.reverse();
     entries
 }
 
 pub fn set_star(app: &AppHandle, id: &str, starred: bool) -> Result<(), String> {
     let _lock = INDEX.lock().unwrap();
-    let mut entries = load(app);
+    let mut entries = load(app)?;
     let e = entries.iter_mut().find(|e| e.id == id).ok_or("not found")?;
     e.starred = starred;
     store(app, &entries)
@@ -139,7 +146,7 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<(), String> {
         return Err("bad id".into());
     }
     let _lock = INDEX.lock().unwrap();
-    let mut entries = load(app);
+    let mut entries = load(app)?;
     entries.retain(|e| e.id != id);
     remove_files(app, id);
     store(app, &entries)
@@ -207,6 +214,15 @@ mod tests {
         assert!(valid_id(&a));
         assert!(image_name_ok(&format!("{a}.png")));
         assert!(image_name_ok(&format!("{b}.thumb.png")));
+    }
+
+    #[test]
+    fn unreadable_index_is_an_error_not_an_empty_list() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(read_index(Err(Error::from(ErrorKind::NotFound))), Ok(vec![]), "first run");
+        assert!(read_index(Err(Error::from(ErrorKind::PermissionDenied))).is_err(), "locked by antivirus");
+        assert!(read_index(Ok("[{\"id\":\"a\",".into())).is_err(), "cut off");
+        assert_eq!(read_index(Ok("[]".into())), Ok(vec![]));
     }
 
     #[test]

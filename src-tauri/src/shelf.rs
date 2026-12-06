@@ -249,12 +249,8 @@ fn snap(app: &AppHandle) {
         return;
     };
     let side = snap_side(pos.x as f64 + size.width as f64 / 2.0, mon.0, mon.2);
-    let state = app.state::<AppState>();
-    let mut s = state.settings.lock().unwrap().clone();
-    if s.shelf_side != side {
-        s.shelf_side = side;
-        let _ = settings::save(app, &s);
-        *state.settings.lock().unwrap() = s;
+    if app.state::<AppState>().settings.lock().unwrap().shelf_side != side {
+        let _ = settings::update(app, |s| s.shelf_side = side);
     }
     dock(&win, side);
 }
@@ -279,13 +275,8 @@ pub fn fit(app: &AppHandle, height: f64) {
 /// Turn pinning on or off: persist, update the tray tick, and tell every overlay.
 pub fn set_pinning(app: &AppHandle, enabled: bool) {
     let state = app.state::<AppState>();
-    {
-        let mut s = state.settings.lock().unwrap().clone();
-        if s.pinning != enabled {
-            s.pinning = enabled;
-            let _ = settings::save(app, &s);
-            *state.settings.lock().unwrap() = s;
-        }
+    if pinning(app) != enabled {
+        let _ = settings::update(app, |s| s.pinning = enabled);
     }
     if let Some(item) = state.pin_item.lock().unwrap().as_ref() {
         let _ = item.set_checked(enabled);

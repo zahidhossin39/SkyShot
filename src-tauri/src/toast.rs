@@ -113,11 +113,12 @@ pub fn done(app: &AppHandle, title: &str, body: &str, thumb: Option<String>) {
 /// A small preview for the card: the top of the image, 2x the card's 56 px slot so it stays sharp.
 pub fn thumb(rgba: &[u8], width: u32, height: u32) -> Option<String> {
     use base64::Engine;
-    let img = image::RgbaImage::from_raw(width, height, rgba.to_vec())?;
     let tw = 112u32.min(width.max(1));
     let th = ((height as u64 * tw as u64 / width.max(1) as u64) as u32).clamp(1, 140);
     let crop_h = ((th as u64 * width as u64 / tw as u64) as u32).min(height);
-    let top = image::imageops::crop_imm(&img, 0, 0, width, crop_h).to_image();
+    // Copy only the top rows (contiguous in RGBA): a long capture is 100+ MB.
+    let top_bytes = rgba.get(..width as usize * crop_h as usize * 4)?;
+    let top = image::RgbaImage::from_raw(width, crop_h, top_bytes.to_vec())?;
     let small = image::imageops::resize(&top, tw, th, image::imageops::FilterType::Triangle);
     let mut png = Vec::new();
     small.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;

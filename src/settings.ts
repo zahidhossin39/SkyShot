@@ -609,6 +609,17 @@ listen("update:done", () => setUpdate("done", "Restarting", "Updated. Opening th
 const atLeast = <T,>(p: Promise<T>, ms: number) => Promise.all([p, new Promise((r) => setTimeout(r, ms))]).then(([v]) => v);
 let latestTimer = 0;
 
+function showAvailable(u: { version: string; manual: boolean }) {
+  available = u;
+  setUpdate(
+    "available",
+    u.manual ? `Download ${u.version}` : `Update to ${u.version}`,
+    u.manual
+      ? `Version ${u.version} is available. Install it with your package manager or from the download page.`
+      : `Version ${u.version} is available.`,
+  );
+}
+
 updateBtn.addEventListener("click", async () => {
   clearTimeout(latestTimer);
   try {
@@ -622,19 +633,12 @@ updateBtn.addEventListener("click", async () => {
     }
     setUpdate("checking", "Checking…", "Looking for a newer version…");
     const u = await atLeast(invoke<{ version: string; manual: boolean } | null>("check_update"), 700);
-    available = u;
     if (!u) {
       setUpdate("latest", "Up to date", "You have the latest version.");
       latestTimer = window.setTimeout(() => setUpdate("idle", "Check for updates"), 2600);
       return;
     }
-    setUpdate(
-      "available",
-      u.manual ? `Download ${u.version}` : `Update to ${u.version}`,
-      u.manual
-        ? `Version ${u.version} is available. Install it with your package manager or from the download page.`
-        : `Version ${u.version} is available.`,
-    );
+    showAvailable(u);
   } catch (e) {
     setUpdate("error", available ? "Try again" : "Check for updates", `Couldn't update: ${e}`);
   }
@@ -646,14 +650,6 @@ setTimeout(async () => {
   if (updateBtn.dataset.state !== "idle") return; // the user already pressed Check
   try {
     const u = await invoke<{ version: string; manual: boolean } | null>("check_update");
-    if (!u || updateBtn.dataset.state !== "idle") return;
-    available = u;
-    setUpdate(
-      "available",
-      u.manual ? `Download ${u.version}` : `Update to ${u.version}`,
-      u.manual
-        ? `Version ${u.version} is available. Install it with your package manager or from the download page.`
-        : `Version ${u.version} is available.`,
-    );
+    if (u && updateBtn.dataset.state === "idle") showAvailable(u);
   } catch {}
 }, 400);

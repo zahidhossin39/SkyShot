@@ -141,7 +141,7 @@ pub fn wayland_trigger_spaced(_action: &str) -> String {
 pub fn set(app: &AppHandle, action: &str, accel: &str) -> Result<(), String> {
     let new = validate(accel)?;
     let state = app.state::<AppState>();
-    let mut settings = state.settings.lock().unwrap().clone();
+    let settings = state.settings.lock().unwrap().clone();
     let other = match action {
         "capture" => &settings.hotkey_text,
         "text" => &settings.hotkey_capture,
@@ -162,20 +162,17 @@ pub fn set(app: &AppHandle, action: &str, accel: &str) -> Result<(), String> {
         let _ = gs.unregister(new);
     }
 
-    match action {
-        "capture" => settings.hotkey_capture = accel.to_string(),
-        _ => settings.hotkey_text = accel.to_string(),
-    }
-    settings.wayland_shortcuts_declined = false;
-    crate::settings::save(app, &settings)?;
-    *state.settings.lock().unwrap() = settings;
+    let _s = crate::settings::update(app, |s| {
+        match action {
+            "capture" => s.hotkey_capture = accel.to_string(),
+            _ => s.hotkey_text = accel.to_string(),
+        }
+        s.wayland_shortcuts_declined = false;
+    })?;
     #[cfg(target_os = "linux")]
     if wayland() {
         crate::portal_keys::request_rebind();
-        // Copy out first: two lock() calls in one statement would hold both guards at once,
-        // and the second waits on the first forever (froze Settings on Wayland).
-        let s = state.settings.lock().unwrap().clone();
-        crate::portal_keys::bind(app, &s.hotkey_capture, &s.hotkey_text);
+        crate::portal_keys::bind(app, &_s.hotkey_capture, &_s.hotkey_text);
         return Ok(());
     }
     register_all(app);

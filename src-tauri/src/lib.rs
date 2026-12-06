@@ -631,12 +631,8 @@ fn set_hotkey(app: AppHandle, window: WebviewWindow, action: String, accel: Stri
 #[tauri::command]
 fn set_tap_key(app: AppHandle, window: WebviewWindow, key: String) -> Result<SettingsView, String> {
     require_window(&window, &[WindowRole::Settings])?;
-    let state = app.state::<AppState>();
-    let mut s = state.settings.lock().unwrap().clone();
-    s.tap_key = key;
-    settings::save(&app, &s)?;
+    let s = settings::update(&app, |s| s.tap_key = key)?;
     tap_key::set(&app, &s.tap_key);
-    *state.settings.lock().unwrap() = s;
     Ok(settings_view(&app))
 }
 
@@ -645,13 +641,11 @@ fn set_tap_key(app: AppHandle, window: WebviewWindow, key: String) -> Result<Set
 #[tauri::command]
 fn use_prtsc_alone(app: AppHandle, window: WebviewWindow) -> Result<SettingsView, String> {
     require_window(&window, &[WindowRole::Settings])?;
-    let state = app.state::<AppState>();
-    let mut s = state.settings.lock().unwrap().clone();
     let (capture, text) = settings::default_hotkeys(false, true);
-    s.hotkey_capture = capture.into();
-    s.hotkey_text = text.into();
-    settings::save(&app, &s)?;
-    *state.settings.lock().unwrap() = s;
+    settings::update(&app, |s| {
+        s.hotkey_capture = capture.into();
+        s.hotkey_text = text.into();
+    })?;
     hotkeys::register_all(&app);
     if hotkeys::snipping_owns_prtsc() {
         let _ = os::open("ms-settings:easeofaccess-keyboard");
@@ -669,17 +663,15 @@ fn open_prtsc_setting(window: WebviewWindow) -> Result<(), String> {
 #[tauri::command]
 fn reset_hotkeys(app: AppHandle, window: WebviewWindow) -> Result<SettingsView, String> {
     require_window(&window, &[WindowRole::Settings])?;
-    let state = app.state::<AppState>();
-    let mut s = state.settings.lock().unwrap().clone();
     let d = settings::Settings::default();
-    s.hotkey_capture = d.hotkey_capture;
-    s.hotkey_text = d.hotkey_text;
-    s.wayland_shortcuts_declined = false;
-    settings::save(&app, &s)?;
-    *state.settings.lock().unwrap() = s;
+    let _s = settings::update(&app, |s| {
+        s.hotkey_capture = d.hotkey_capture;
+        s.hotkey_text = d.hotkey_text;
+        s.wayland_shortcuts_declined = false;
+    })?;
     #[cfg(target_os = "linux")]
     if hotkeys::wayland() {
-        let s = state.settings.lock().unwrap().clone();
+        let s = _s;
         crate::portal_keys::request_rebind();
         crate::portal_keys::bind(&app, &s.hotkey_capture, &s.hotkey_text);
         return Ok(settings_view(&app));
@@ -694,11 +686,7 @@ async fn pick_save_dir(app: AppHandle, window: WebviewWindow) -> Result<Settings
     use tauri_plugin_dialog::DialogExt;
     let picked = app.dialog().file().blocking_pick_folder();
     if let Some(dir) = picked.and_then(|p| p.into_path().ok()) {
-        let state = app.state::<AppState>();
-        let mut s = state.settings.lock().unwrap().clone();
-        s.save_dir = dir.display().to_string();
-        settings::save(&app, &s)?;
-        *state.settings.lock().unwrap() = s;
+        settings::update(&app, |s| s.save_dir = dir.display().to_string())?;
     }
     Ok(settings_view(&app))
 }
@@ -706,11 +694,7 @@ async fn pick_save_dir(app: AppHandle, window: WebviewWindow) -> Result<Settings
 #[tauri::command]
 fn reset_save_dir(app: AppHandle, window: WebviewWindow) -> Result<SettingsView, String> {
     require_window(&window, &[WindowRole::Settings])?;
-    let state = app.state::<AppState>();
-    let mut s = state.settings.lock().unwrap().clone();
-    s.save_dir.clear();
-    settings::save(&app, &s)?;
-    *state.settings.lock().unwrap() = s;
+    settings::update(&app, |s| s.save_dir.clear())?;
     Ok(settings_view(&app))
 }
 
@@ -738,11 +722,7 @@ fn set_history_days(app: AppHandle, window: WebviewWindow, days: u32) -> Result<
     if days > 3650 {
         return Err("Pick up to 10 years".into());
     }
-    let state = app.state::<AppState>();
-    let mut s = state.settings.lock().unwrap().clone();
-    s.history_days = days;
-    settings::save(&app, &s)?;
-    *state.settings.lock().unwrap() = s;
+    settings::update(&app, |s| s.history_days = days)?;
     history::prune(&app);
     let _ = app.emit_to("history", "history:changed", ());
     Ok(settings_view(&app))
@@ -760,11 +740,7 @@ fn set_ai(app: AppHandle, window: WebviewWindow, provider: String, key: Option<S
         Some(k) => ai::save_key(&provider, k)?,
         None => {} // only switching provider
     }
-    let state = app.state::<AppState>();
-    let mut s = state.settings.lock().unwrap().clone();
-    s.ai_provider = provider;
-    settings::save(&app, &s)?;
-    *state.settings.lock().unwrap() = s;
+    settings::update(&app, |s| s.ai_provider = provider)?;
     Ok(settings_view(&app))
 }
 
@@ -970,10 +946,11 @@ fn quote_desktop_exec_arg(s: &str) -> String {
 #[cfg(any(target_os = "linux", test))]
 fn patch_linux_autostart_desktop(content: &str, target_path: &str, extract_and_run: bool) -> String {
     let quoted = quote_desktop_exec_arg(target_path);
+    // Keep the plugin's --autostart flag: without it the sign-in launch opens Settings.
     let exec_line = if extract_and_run {
-        format!("Exec=env APPIMAGE_EXTRACT_AND_RUN=1 {quoted}")
+        format!("Exec=env APPIMAGE_EXTRACT_AND_RUN=1 {quoted} {AUTOSTART_ARG}")
     } else {
-        format!("Exec={quoted}")
+        format!("Exec={quoted} {AUTOSTART_ARG}")
     };
     let mut lines: Vec<String> = Vec::new();
     let mut has_wmclass = false;
@@ -1189,7 +1166,7 @@ mod autostart_tests {
         let sample = "[Desktop Entry]\nType=Application\nName=skyshot\nExec=/tmp/.mount_SkySho123/usr/bin/skyshot \nTerminal=false\n";
         let out = patch_linux_autostart_desktop(sample, "/home/alice my/.local/bin/SkyShot.AppImage", true);
         assert!(out.contains("Name=Sky Shot\n"));
-        assert!(out.contains("Exec=env APPIMAGE_EXTRACT_AND_RUN=1 \"/home/alice my/.local/bin/SkyShot.AppImage\"\n"));
+        assert!(out.contains("Exec=env APPIMAGE_EXTRACT_AND_RUN=1 \"/home/alice my/.local/bin/SkyShot.AppImage\" --autostart\n"), "keeps the quiet sign-in flag");
         assert!(out.contains("Icon=skyshot\n"));
         assert!(out.contains("StartupWMClass=skyshot\n"));
     }
@@ -1198,7 +1175,7 @@ mod autostart_tests {
     fn desktop_patching_with_fuse2_avoids_extract_env() {
         let sample = "[Desktop Entry]\nType=Application\nName=skyshot\nExec=/opt/SkyShot.AppImage\n";
         let out = patch_linux_autostart_desktop(sample, "/opt/SkyShot.AppImage", false);
-        assert!(out.contains("Exec=/opt/SkyShot.AppImage\n"));
+        assert!(out.contains("Exec=/opt/SkyShot.AppImage --autostart\n"));
         assert!(!out.contains("APPIMAGE_EXTRACT_AND_RUN"));
     }
 

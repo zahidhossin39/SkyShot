@@ -168,16 +168,12 @@ fn notify(app: &AppHandle) {
 }
 
 fn set_declined(app: &AppHandle, declined: bool) {
-    let state = app.state::<AppState>();
-    let mut s = state.settings.lock().unwrap().clone();
-    if s.wayland_shortcuts_declined == declined {
+    if app.state::<AppState>().settings.lock().unwrap().wayland_shortcuts_declined == declined {
         return;
     }
-    s.wayland_shortcuts_declined = declined;
-    if let Err(e) = settings::save(app, &s) {
+    if let Err(e) = settings::update(app, |s| s.wayland_shortcuts_declined = declined) {
         crate::log!("[hotkeys] failed saving wayland_shortcuts_declined: {e}");
     }
-    *state.settings.lock().unwrap() = s;
 }
 
 fn spawn_activated_listener(conn: Connection, app: AppHandle) {
