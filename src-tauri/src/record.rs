@@ -330,13 +330,14 @@ mod imp {
         let length = a.elapsed();
         crate::hotkeys::register_all(app);
         crate::tray::set_recording(app, None);
-        crate::tray::set_tooltip(app, "");
         frame(app, None);
         let app = app.clone();
         std::thread::spawn(move || {
             if let Some(t) = a.ticker.take() {
                 let _ = t.join();
             }
+            // After the join: a last tick could otherwise put "Recording · 0:42" back after this.
+            crate::tray::set_tooltip(&app, "");
             toast::progress(&app, "Saving the recording", "Finishing the video file…", false);
             let (path, monitor, area) = (a.path.clone(), a.monitor, a.area);
             match a.rec.stop() {
