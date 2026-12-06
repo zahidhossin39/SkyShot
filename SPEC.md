@@ -370,3 +370,22 @@ Steps (one at a time, each tested before the next):
 6. **Owner test:** a real tutorial session with Claude Code and Antigravity running, compared with OBS.
 
 Risks to check early: the yellow border may stay on for an unpackaged app on some Windows 11 builds; Windows 11 24H2+ caps capture at 60 Hz unless `MinUpdateInterval` is set; HDR screens need tone mapping; mixed-DPI area coordinates; per-app audio needs Windows 10 build 20348+ (not in v1).
+
+### Step 1 results: spike (2026-12-06, owner's laptop: i7-8650U 4c/8t, Intel UHD 620, 15 W, Windows build 26300)
+
+Tools (throwaway, `src-tauri/examples/`): `rec_spike` records the primary monitor (`windows-capture` 2.0.1: WGC -> GPU surface -> WinRT MediaTranscoder with hardware on -> MP4); `cpu_load` is a fixed job on all 8 threads, timed, standing in for heavy background work. `dev/motion.html` keeps the screen changing (scrolling code, moving box, frame counter). Measurement scripts sample the GPU engines and per-process CPU; Intel Quick Sync encodes on the engine Windows labels "VideoDecode" (there is no "VideoEncode" engine on this chip).
+
+- **Works:** 1920x1080 H.264 Main, constant 60 fps (padded), 14 Mbps at a 16 Mbps target, sharp text, cursor in, no border inside the video. Handing a frame to the encoder takes ~13 us. The encode runs on Quick Sync (video engine 17% busy at 30 fps, 35% at 60 fps).
+- **Owner's OBS on this PC:** x264 is its only video encoder (no Quick Sync in OBS here), set to 1280x720 30 fps "Stream" quality. That is why OBS loads the CPU.
+- **Cost (heavy job time, alone = 25-31 s, drifts with laptop heat):**
+
+  | While | Job | CPU clock | Notes |
+  |---|---|---|---|
+  | nothing | 25-31 s | ~150% | |
+  | owner's OBS, x264 720p30 | 29.8 s | 146% | obs64 7% CPU, kernel 0.6% |
+  | spike, capture only, 30 fps | 29.6 s | ~138% | recorder 0.1%, GPU 3D 15 -> 24% |
+  | spike, Quick Sync 1080p30 | 32-32.4 s | ~137% | recorder 2%, kernel ~3% |
+  | spike, Quick Sync 1080p60 | 37-41 s | ~135% | recorder 4-5%, kernel 5-7%, dwm +2-3% |
+
+- **Why:** CPU and graphics share one 15 W budget; graphics work lowers the CPU clock (154% -> 136%), so the job slows even though the recorder itself uses 2-5% CPU. Most of the cost is the capture (WGC + compositor), then the encode; it roughly doubles from 30 to 60 fps.
+- **Verdict: go, with work to do.** The pipeline is proven (hardware encode, sharp 1080p, far better quality than the owner's OBS), but this first version is not yet lighter than OBS on a 15 W laptop: 1080p30 slows heavy work ~24% vs OBS ~5-15% (OBS records 720p at about a third of the bitrate). Next experiments, measured the same way: DXGI Desktop Duplication instead of WGC (OBS's display capture), our own Media Foundation sink writer (fewer copies, Intel low-power encode), skip encoding while the screen is still, and 30 fps as the default for tutorials.
