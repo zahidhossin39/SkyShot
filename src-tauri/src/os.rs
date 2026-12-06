@@ -102,13 +102,15 @@ pub fn trash(file: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        use windows::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
+        use windows::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, FO_DELETE, SHFILEOPSTRUCTW};
         // pFrom is a list of paths: each ends in a NUL, the list in a second NUL.
         let from: Vec<u16> = file.as_os_str().encode_wide().chain([0, 0]).collect();
         let mut op = SHFILEOPSTRUCTW {
             wFunc: FO_DELETE,
             pFrom: windows::core::PCWSTR(from.as_ptr()),
-            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT).0 as u16,
+            // NOCONFIRMATION alone would delete for good, silently, where there is no Recycle Bin
+            // (network drive, bin off or full): WANTNUKEWARNING makes Windows ask first then.
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_NOERRORUI | FOF_SILENT).0 as u16,
             ..Default::default()
         };
         let code = unsafe { SHFileOperationW(&mut op) };

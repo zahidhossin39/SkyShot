@@ -39,7 +39,7 @@ function when(ms: number) {
 }
 
 /** 75.4 -> "1:15". */
-export function length(seconds: number) {
+function length(seconds: number) {
   const s = Math.round(seconds);
   const hms = [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60];
   return hms[0] ? `${hms[0]}:${String(hms[1]).padStart(2, "0")}:${String(hms[2]).padStart(2, "0")}` : `${hms[1]}:${String(hms[2]).padStart(2, "0")}`;

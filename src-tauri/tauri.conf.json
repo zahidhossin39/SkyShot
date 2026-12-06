@@ -13,8 +13,8 @@
     "macOSPrivateApi": true,
     "windows": [],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' shot: http://shot.localhost shelf: http://shelf.localhost data:; connect-src 'self' ipc: http://ipc.localhost frame: http://frame.localhost; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'",
-      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' shot: http://shot.localhost shelf: http://shelf.localhost data:; connect-src 'self' ipc: http://ipc.localhost frame: http://frame.localhost ws://localhost:1431 http://localhost:1430; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' shot: http://shot.localhost shelf: http://shelf.localhost data:; media-src 'self' shot: http://shot.localhost; connect-src 'self' ipc: http://ipc.localhost frame: http://frame.localhost; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' shot: http://shot.localhost shelf: http://shelf.localhost data:; media-src 'self' shot: http://shot.localhost; connect-src 'self' ipc: http://ipc.localhost frame: http://frame.localhost ws://localhost:1431 http://localhost:1430; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'"
     }
   },
   "bundle": {

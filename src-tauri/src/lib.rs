@@ -68,7 +68,7 @@ fn open_settings_at(app: &AppHandle, page: Option<&str>) {
     let url = format!("settings.html{}", page.map(|p| format!("#{p}")).unwrap_or_default());
     if let Ok(win) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
         .title("Sky Shot Settings")
-        .inner_size(1040.0, 680.0) // room for the Gallery's grid
+        .inner_size(1040.0, 620.0) // the Gallery's 3 columns; 620 tall still fits a 1080p laptop at 150%
         .min_inner_size(720.0, 520.0)
         .resizable(true)
         .maximizable(true)
@@ -140,8 +140,11 @@ fn video_response(path: &std::path::Path, range: Option<&str>) -> tauri::http::R
     let Ok(mut f) = std::fs::File::open(path) else { return not_found() };
     let len = f.metadata().map(|m| m.len()).unwrap_or(0);
     // No range: the start, as a partial reply, so the player keeps asking for the rest.
-    let (start, end) = byte_range(Some(range.unwrap_or("bytes=0-")), len).unwrap_or((0, len.saturating_sub(1)));
-    let mut buf = vec![0; (end + 1 - start) as usize * (len > 0) as usize];
+    let Some((start, end)) = byte_range(Some(range.unwrap_or("bytes=0-")), len) else {
+        // Never the whole file instead: a long recording is gigabytes.
+        return tauri::http::Response::builder().status(416).header("Content-Range", format!("bytes */{len}")).body(Vec::new());
+    };
+    let mut buf = vec![0; (end + 1 - start) as usize];
     if f.seek(SeekFrom::Start(start)).and_then(|_| f.read_exact(&mut buf)).is_err() {
         return not_found();
     }
@@ -528,15 +531,13 @@ fn shelf_path(app: AppHandle, window: WebviewWindow, name: String) -> Result<Str
 
 #[derive(Serialize)]
 struct HistoryView {
-    /// Folder holding the PNGs, for the page's asset-protocol URLs.
-    dir: String,
     entries: Vec<history::Entry>,
 }
 
 #[tauri::command]
 fn history_list(app: AppHandle, window: WebviewWindow) -> Result<HistoryView, String> {
     require_window(&window, &[WindowRole::Settings])?;
-    Ok(HistoryView { dir: history::dir(&app).display().to_string(), entries: history::list(&app) })
+    Ok(HistoryView { entries: history::list(&app) })
 }
 
 #[tauri::command]

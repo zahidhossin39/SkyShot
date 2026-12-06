@@ -79,13 +79,15 @@ fn retention_days(app: &AppHandle) -> u32 {
     app.state::<AppState>().settings.lock().unwrap().history_days
 }
 
-/// Ids past retention (`days` 0 = forever). Starred shots are always kept.
+/// Ids past retention (`days` 0 = forever). Starred shots are always kept, and so are
+/// recordings: retention saves space, and a recording's entry is only a thumbnail (its MP4 would
+/// stay on disk anyway, gone from the Gallery).
 fn expired(entries: &[Entry], now_ms: i64, days: u32) -> Vec<String> {
     if days == 0 {
         return vec![];
     }
     let cutoff = now_ms - days as i64 * 86_400_000;
-    entries.iter().filter(|e| !e.starred && e.created < cutoff).map(|e| e.id.clone()).collect()
+    entries.iter().filter(|e| !e.starred && e.video.is_none() && e.created < cutoff).map(|e| e.id.clone()).collect()
 }
 
 /// The files history owns. A recording's MP4 isn't one of them: only `delete` touches it.
@@ -130,6 +132,7 @@ pub fn add(app: &AppHandle, rgba: &[u8], width: u32, height: u32, png: &[u8]) ->
 }
 
 /// Add a finished recording. `thumb` is the recorded area as it looked at the end.
+#[cfg_attr(not(windows), allow(dead_code))] // recording is Windows-only for now
 pub fn add_video(app: &AppHandle, path: &std::path::Path, seconds: f64, (width, height): (u32, u32), thumb: Option<&image::RgbaImage>) -> Result<(), String> {
     let now = chrono::Local::now();
     let id = next_id(now);
@@ -187,15 +190,13 @@ pub fn delete(app: &AppHandle, id: &str) -> Result<(), String> {
     if !valid_id(id) {
         return Err("bad id".into());
     }
+    // A recording's MP4 goes to the Recycle Bin first; if that fails, nothing is removed.
+    // Outside the index lock: Windows may ask first (a file it can't recycle), and saves wait on that lock.
+    if let Some(v) = video_path(app, id)?.filter(|v| v.exists()) {
+        crate::os::trash(&v)?;
+    }
     let _lock = INDEX.lock().unwrap();
     let mut entries = load(app)?;
-    // A recording's MP4 goes to the Recycle Bin first; if that fails, nothing is removed.
-    if let Some(v) = entries.iter().find(|e| e.id == id).and_then(|e| e.video.as_ref()) {
-        let v = std::path::Path::new(v);
-        if v.exists() {
-            crate::os::trash(v)?;
-        }
-    }
     entries.retain(|e| e.id != id);
     remove_files(app, id);
     store(app, &entries)
@@ -247,6 +248,8 @@ mod tests {
         assert_eq!(expired(&es, now, 30), vec!["old".to_string()]);
         assert!(expired(&es, now, 0).is_empty(), "0 = keep forever");
         assert_eq!(expired(&es, now, 1).len(), 1, "exactly 1 day old is kept");
+        let video = Entry { video: Some("C:/v.mp4".into()), ..entry("old-video", 40, false) };
+        assert!(expired(&[video], now, 30).is_empty(), "recordings are never expired");
     }
 
     #[test]
