@@ -79,10 +79,6 @@ windows = { version = "0.62", features = [
 # Same version Tauri uses; needed to post frames to the overlay via shared memory.
 webview2-com = "0.39"
 
-# Screen-recording spikes only (examples/rec_spike.rs, dxgi_spike.rs); not part of the app.
-[target.'cfg(windows)'.dev-dependencies]
-windows-capture = "2"
-
 # macOS / Linux: what Windows does with its own APIs (AI re-read HTTPS + key storage).
 # Screen capture on Windows and macOS. Linux has its own (screens.rs): xcap's Linux side needs
 # newer PipeWire headers than the oldest distros we build for.

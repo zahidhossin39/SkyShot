@@ -392,7 +392,7 @@ Tools (throwaway, `src-tauri/examples/`): `rec_spike` records the primary monito
 
 ### Step 1b results: a pipeline lighter than OBS (2026-12-06)
 
-New spike `src-tauri/examples/mf_spike.rs`: DXGI Desktop Duplication -> copy into a ring of 8 GPU textures -> Media Foundation sink writer with hardware transforms, sharing ONE D3D11 device (`IMFDXGIDeviceManager`), H.264 High profile. `dxgi_spike.rs` measures capture alone. OBS was started fresh for each of its runs (`--startrecording --minimize-to-tray`) and its file checked to be growing.
+New spike `src-tauri/examples/mf_spike.rs`: DXGI Desktop Duplication -> copy into a ring of 8 GPU textures -> Media Foundation sink writer with hardware transforms, sharing ONE D3D11 device (`IMFDXGIDeviceManager`), H.264 High profile. `dxgi_spike.rs` measures capture alone. (The three spikes were deleted once the real engine replaced them; they're in git history before the step 6 audit.) OBS was started fresh for each of its runs (`--startrecording --minimize-to-tray`) and its file checked to be growing.
 
 Capture alone (30 fps, constantly moving screen): WGC lowered the CPU clock and slowed the job ~15%; **DXGI barely registered** (clock stayed ~154%). So DXGI replaces WGC for screen and area capture.
 
