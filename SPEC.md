@@ -438,3 +438,10 @@ Code: `src-tauri/src/recorder/` (`mod.rs` pure planning + tests, `win.rs` Window
 - **Tracks:** mic + PC sound gives three AAC-LC 192 kbps tracks: 1 = the mix (what every player plays), 2 = mic, 3 = PC sound (rebalance in an editor). One source gives one track. The audio thread hands mixed blocks to the video thread, which alone writes the file.
 - **Measured** (flash a window white + start a 1 kHz beep at the same instant, 3 times): all tracks as long as the video (9.02 s); the beep lands 50 ms after the white frame (cold first play 103 ms), which includes the test player's own output latency (winmm); step 6 compares with OBS on the same test. Pause 2 s of 9: video 7.03 s, audio 7.06 s, the paused flash and beep gone from both, sync after the pause 23 ms.
 - Not tested: device unplugged mid-recording (no second device here); the laptop mic didn't pick up the speaker beep, so mic sync was checked only by construction (same code path as PC sound).
+
+### Step 4: crash-safe file (2026-12-06)
+
+- While recording, the file is `name.part.mp4`, a fragmented MP4 (Media Foundation's FMPEG4 container, all four streams in one file). The encoder makes a keyframe every 2 s, fragments close at keyframes, so a crash, kill or power cut loses about the last 2 s.
+- On stop, the part is remuxed (streams copied, not re-encoded) into a normal MP4 at the final name and deleted: editors and players get a plain MP4 (OBS's reason to avoid raw fMP4). If the remux fails, the part is renamed to the final name; fragmented MP4 still plays.
+- `recover(part)` does the same for a leftover part after a crash, stopping cleanly at the torn last fragment. Step 5 offers it at launch.
+- Verified: normal stop gives one MP4 with no fragment boxes, video + 3 AAC tracks, keyframes at 0/2/4/6 s, zero decode errors. Recorder killed ~6.5 s into a recording: the part had 18 fragments, `recover` gave a clean 4.8 s MP4 with all four streams and zero decode errors.

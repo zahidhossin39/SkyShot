@@ -28,6 +28,7 @@ use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplay
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, HSTRING, Interface, PCWSTR};
 
 type R<T> = windows::core::Result<T>;
@@ -561,7 +562,8 @@ fn run(target: Target, plan: Plan, opts: Options, path: &std::path::Path, stop: 
         let _ = ready.send(Err(e.clone()));
         Err(e)
     };
-    let (device, ctx, mut grabber, writer, frame) = match setup(&target, &plan, Mixer::tracks(mics.len()), path) {
+    let part = part_path(path);
+    let (device, ctx, mut grabber, writer, frame) = match setup(&target, &plan, Mixer::tracks(mics.len()), &part) {
         Ok(v) => v,
         Err(e) => return fail(e),
     };
@@ -576,7 +578,7 @@ fn run(target: Target, plan: Plan, opts: Options, path: &std::path::Path, stop: 
             if let Err(e) = audio_ready_rx.recv().unwrap_or_else(|_| Err("The audio thread crashed".into())) {
                 grabber.close();
                 drop(writer);
-                let _ = std::fs::remove_file(path);
+                let _ = std::fs::remove_file(&part);
                 return fail(e);
             }
             Some(h)
@@ -637,7 +639,10 @@ fn run(target: Target, plan: Plan, opts: Options, path: &std::path::Path, stop: 
             result = blocks.try_iter().try_for_each(|b| unsafe { write_audio(&writer, &b) }).map_err(err);
         }
         grabber.close();
-        finalize(&writer, stats, start, result)
+        let stats = finalize(&writer, stats, start, result)?;
+        drop(writer);
+        finish(&part, path)?;
+        Ok(stats)
     })
 }
 
@@ -645,6 +650,83 @@ fn finalize(writer: &IMFSinkWriter, mut stats: Stats, start: Instant, result: Re
     stats.seconds = start.elapsed().as_secs_f64();
     let fin = unsafe { writer.Finalize() }.map_err(err);
     result.and(fin).map(|_| stats)
+}
+
+/// Where a recording to `path` is written while it runs: `name.part.mp4` next to it.
+pub fn part_path(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_extension("part.mp4")
+}
+
+/// The recording's final file for a leftover `name.part.mp4`.
+fn final_path(part: &std::path::Path) -> std::path::PathBuf {
+    let name = part.file_name().unwrap_or_default().to_string_lossy();
+    part.with_file_name(name.strip_suffix(".part.mp4").map_or_else(|| format!("{name}.mp4"), |s| format!("{s}.mp4")))
+}
+
+/// Turns the fragmented part file into a normal MP4 at `path` (no re-encoding) and deletes
+/// the part. If that fails the part is kept under the final name: it still plays.
+fn finish(part: &std::path::Path, path: &std::path::Path) -> Result<(), String> {
+    match remux(part, path) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(part);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(part, path).map_err(|r| format!("Couldn't finish the recording ({}), and couldn't rename it: {r}", err(e)))
+        }
+    }
+}
+
+/// Saves what a recording that never stopped (crash, power cut, killed) left behind, up to
+/// its last complete fragment. Returns the playable file.
+pub fn recover(part: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let _mf = Mf::start()?;
+    let path = final_path(part);
+    finish(part, &path)?;
+    Ok(path)
+}
+
+/// Copies every stream of `src` into a normal MP4 at `dst` as is. Stops cleanly at the
+/// first unreadable sample (the torn last fragment of a crashed recording).
+fn remux(src: &std::path::Path, dst: &std::path::Path) -> R<()> {
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(src.as_os_str()), None)?;
+        let mut attrs = None;
+        MFCreateAttributes(&mut attrs, 1)?;
+        let attrs = attrs.unwrap();
+        attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+        let writer = MFCreateSinkWriterFromURL(&HSTRING::from(dst.as_os_str()), None, &attrs)?;
+        let mut streams = 0u32;
+        while let Ok(t) = reader.GetNativeMediaType(streams, 0) {
+            let s = writer.AddStream(&t)?;
+            writer.SetInputMediaType(s, &t, None)?; // same type in and out: copied, not encoded
+            reader.SetStreamSelection(streams, true)?;
+            streams += 1;
+        }
+        if streams == 0 {
+            return Err(windows::core::Error::new(MF_E_INVALIDSTREAMNUMBER, "nothing recorded"));
+        }
+        writer.BeginWriting()?;
+        let (mut ended, mut wrote) = (0u32, false);
+        while ended < streams {
+            let (mut index, mut flags, mut sample) = (0u32, 0u32, None);
+            if reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut index), Some(&mut flags), None, Some(&mut sample)).is_err() {
+                break;
+            }
+            if let Some(s) = sample {
+                writer.WriteSample(index, &s)?;
+                wrote = true;
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                ended += 1;
+            }
+        }
+        if !wrote {
+            return Err(windows::core::Error::new(MF_E_INVALIDSTREAMNUMBER, "nothing recorded"));
+        }
+        writer.Finalize()
+    }
 }
 
 fn audio_type(sub: &GUID) -> R<IMFMediaType> {
@@ -672,6 +754,9 @@ unsafe fn writer(device: &ID3D11Device, plan: &Plan, (w, h): (u32, u32), audio_t
         attrs.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &manager)?;
         attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, plan.encoder.hardware as u32)?;
         attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
+        // Fragmented MP4: each fragment is complete on disk once written, so a crash or power
+        // cut loses only the last ~2 s. Remuxed to a normal MP4 on stop (see `remux`).
+        attrs.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_FMPEG4)?;
         let writer = MFCreateSinkWriterFromURL(&HSTRING::from(path.as_os_str()), None, &attrs)?;
         let out = video_type(&subtype(plan.encoder.codec), plan.width, plan.height, plan.fps)?;
         out.SetUINT32(&MF_MT_AVG_BITRATE, plan.bitrate)?;
@@ -681,6 +766,14 @@ unsafe fn writer(device: &ID3D11Device, plan: &Plan, (w, h): (u32, u32), audio_t
         let stream = writer.AddStream(&out)?;
         // Input is the captured size; if the plan is smaller, Media Foundation scales on the GPU.
         writer.SetInputMediaType(stream, &video_type(&MFVideoFormat_ARGB32, w, h, plan.fps)?, None)?;
+        // A keyframe every 2 s: fragments close at keyframes (crash loss stays small) and
+        // editors seek fast. Encoders that refuse keep their default.
+        let mut encoder: Option<IMFTransform> = None;
+        if writer.GetServiceForStream(stream, &GUID::zeroed(), &IMFTransform::IID, &mut encoder as *mut _ as _).is_ok()
+            && let Some(codec) = encoder.and_then(|e| e.cast::<ICodecAPI>().ok())
+        {
+            let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(plan.fps * 2));
+        }
         // Audio streams 1.. : AAC-LC 192 kbps (plays and edits everywhere), fed 16-bit PCM.
         for _ in 0..audio_tracks {
             let aac = audio_type(&MFAudioFormat_AAC)?;

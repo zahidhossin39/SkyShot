@@ -1,5 +1,6 @@
 //! Drives the recorder engine (src/recorder) from the command line.
 //!   rec_engine probe
+//!   rec_engine recover <name.part.mp4>   (what a killed recording left)
 //!   rec_engine <secs> <out.mp4> [key=value ...]
 //! keys: quality=low|standard|high|max  fps=N  codec=h264|hevc|av1  maxh=N  area=x,y,w,h
 //!       vfr=1  cpu=1 (only software encoders)  pause=a-b (seconds)  cursor=0 (leave it out)
@@ -10,6 +11,11 @@ fn main() -> Result<(), String> {
     use screenshot_app_lib::recorder::*;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut caps = probe()?;
+    if args.first().map(String::as_str) == Some("recover") {
+        let out = recover(std::path::Path::new(&args[1]))?;
+        println!("recovered: {}", out.display());
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("probe") || args.is_empty() {
         for e in &caps.encoders {
             println!("{:<5} {:<4?} max {}x{}  {}", if e.hardware { "GPU" } else { "CPU" }, e.codec, e.max_width, e.max_height, e.name);
