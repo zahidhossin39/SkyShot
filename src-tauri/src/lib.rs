@@ -335,6 +335,8 @@ async fn finish(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
             Err(e) => {
                 crate::log!("[finish] {action} failed: {e}");
                 output::notify(&app, "Something went wrong", &e);
+                // The overlay is gone: History is where the shot survives.
+                remember(&app, rgba, w, h, None);
                 Err(e)
             }
             Ok(d) => {

@@ -102,10 +102,6 @@ pub fn finish(
     width: u32,
     height: u32,
 ) -> Result<Finished, String> {
-    // Save as copies only once a file was picked, so a cancelled dialog changes nothing.
-    if matches!(action, "copy" | "save" | "both") {
-        copy_image(rgba, width, height)?;
-    }
     let path = match action {
         "save" | "both" => Some(default_path(app)),
         "saveas" => {
@@ -124,15 +120,17 @@ pub fn finish(
         }
         _ => None,
     };
-    if let Some(p) = &path {
-        if action == "saveas" {
-            copy_image(rgba, width, height)?;
-        }
-        let png = encode_png(rgba, width, height)?;
-        save_png_bytes(p, &png)?;
-        let what = "Saved and copied";
-        notify(app, what, &p.display().to_string());
-        return Ok(Finished { path: Some(p.display().to_string()), png: Some(png) });
+    // The file first: a clipboard another app is holding must not cost the screenshot.
+    // (Save as copies only once a file was picked, so a cancelled dialog changes nothing.)
+    let Some(p) = &path else {
+        copy_image(rgba, width, height).map_err(|e| format!("{e}. The screenshot is in History."))?;
+        return Ok(Finished { path: None, png: None });
+    };
+    let png = encode_png(rgba, width, height)?;
+    save_png_bytes(p, &png)?;
+    match copy_image(rgba, width, height) {
+        Ok(()) => notify(app, "Saved and copied", &p.display().to_string()),
+        Err(e) => notify(app, "Saved, but not copied", &format!("{} ({e})", p.display())),
     }
-    Ok(Finished { path: None, png: None })
+    Ok(Finished { path: Some(p.display().to_string()), png: Some(png) })
 }
