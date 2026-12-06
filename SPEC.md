@@ -340,3 +340,33 @@ Owner's list after the scrolling-capture fix.
 - **Footer like Silent Voice:** a three-way theme switch (System / Light / Dark icons, sliding thumb, arrow keys) and the version (`v1.2.0`) at the bottom of the sidebar. The Theme row left the Settings page.
 - **Update button in the sidebar:** Settings checks for an update 0.4 s after it opens; if one exists, "Update to vX" appears above the footer (fill shows download %, then Installing / Restarting; × hides it for this session). It drives the same install as the General page button.
 - **Info buttons (ⓘ)** next to features that need explaining: capture shortcut, text shortcut, double-tap key, keep shots, AI re-read, start at sign-in, pinning shelf. Clicking opens a short panel; it never flips the switch next to it.
+
+## Screen recording (experiment branch `experiment/screen-recording`, started 2026-12-06)
+
+Goal (owner): a recorder lighter than OBS while heavy work runs in the background (Claude Code, Antigravity, builds), simple, and top quality. Main use: YouTube tutorials (screen share, websites, games being made), edited afterwards. Research (Gemini, sources inside): `docs/research/recording/` (video pipeline, audio and file, product).
+
+**Why OBS feels heavy and how we beat it.** OBS runs a live scene compositor and preview, and many setups encode on the CPU (x264). In LTT Labs' 2026 test (H.264 6 Mbps), Game Bar cost about 1 fps and ShadowPlay about 3, OBS 5 to 16. The light recorders capture on the GPU and hand frames straight to the GPU's video encoder, with no preview and no CPU copy. We do the same.
+
+Decisions (owner, 2026-12-06):
+- **Windows first.** macOS (ScreenCaptureKit + VideoToolbox) and Linux (portal + PipeWire + GStreamer/VA-API) come after it is solid.
+- **Hardware encoder when there is one, CPU only as a last resort.** Even without a graphics card, Intel/AMD processors' built-in graphics have a video encoder (owner's PC: Intel UHD 620 = Quick Sync, H.264 + HEVC). Order: NVIDIA / AMD / Intel hardware encoder through Media Foundation, else Windows' own CPU H.264 encoder.
+- **Start:** its own rebindable hotkey (default to pick in step 4; not Alt+PrtSc, which Windows uses for the active window) opens the same area picker (area / window / whole screen); also a Record button in the capture toolbar and the tray.
+- **v1 = core only:** area / window / full screen, mic and PC-sound toggles, pause/resume, a small Stop/Pause bar hidden from the recording (`WDA_EXCLUDEFROMCAPTURE`, like the notification card), MP4 saved to Videos\Sky Shot and copied, with a done card. Trim, GIF, click highlights, webcam: later.
+- **Long recordings are normal:** crash-safe from day one (fragmented MP4 while recording, finalized to a normal MP4 on stop; recovery on next start).
+- **Edited afterwards:** audio tracks = 1 mixed (plays everywhere) + mic + PC sound, so the voice can be fixed in the editor. Constant frame rate (editors such as Premiere and Resolve drift on variable frame rate).
+- **Format:** H.264 in MP4 (plays and edits everywhere); AAC 48 kHz audio.
+- **Licence:** stay MIT, no bundled FFmpeg or x264. Cap's recording engine is AGPL, so it is reference only; its `scap-*` crates and `windows-capture` (both MIT) may be used.
+
+Pipeline (Windows): Windows.Graphics.Capture (monitor or window, cursor on, yellow border off where Windows allows) -> D3D11 texture -> crop on the GPU, BGRA to NV12 with the D3D11 video processor -> Media Foundation hardware H.264 encoder sharing the same D3D11 device (`IMFDXGIDeviceManager`, zero copy) -> fragmented MP4. Audio: WASAPI loopback (PC sound) + mic (`wasapi` crate, same `windows` 0.62), stamped with the same clock as video (QPC), silence filled when nothing plays, AAC through Media Foundation. A frame pacer repeats the last frame when the screen is still, so the frame rate stays constant.
+
+Quality defaults: native resolution, 60 fps (30 selectable), quality-based rate control tuned for sharp text, B-frames 2, no lookahead; even width/height.
+
+Steps (one at a time, each tested before the next):
+1. **Spike (go/no-go):** 30 s whole-screen recording on the owner's PC through WGC -> Quick Sync -> MP4. Measure CPU and dropped frames while a heavy load runs, against OBS on the same clip. Check the yellow border on this Windows build. Decide `windows-capture` crate vs our own small module.
+2. **Video engine:** area and window capture, GPU crop, constant frame rate, encoder detection and CPU fallback, quality settings.
+3. **Audio:** PC sound + mic, sync, silence, device unplugged mid-recording, 3 tracks.
+4. **File safety:** fragmented MP4, finalize on stop, recover after a crash.
+5. **UI:** hotkey, Record in the overlay and tray, the floating Stop/Pause/Mic bar with timer, done card (thumbnail, Open, Show in folder), Settings section (fps, quality, mic, PC sound, folder).
+6. **Owner test:** a real tutorial session with Claude Code and Antigravity running, compared with OBS.
+
+Risks to check early: the yellow border may stay on for an unpackaged app on some Windows 11 builds; Windows 11 24H2+ caps capture at 60 Hz unless `MinUpdateInterval` is set; HDR screens need tone mapping; mixed-DPI area coordinates; per-app audio needs Windows 10 build 20348+ (not in v1).
