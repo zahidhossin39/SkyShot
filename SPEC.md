@@ -357,7 +357,7 @@ Decisions (owner, 2026-12-06):
 - **Format:** H.264 in MP4 (plays and edits everywhere); AAC 48 kHz audio.
 - **Licence:** stay MIT, no bundled FFmpeg or x264. Cap's recording engine is AGPL, so it is reference only; its `scap-*` crates and `windows-capture` (both MIT) may be used.
 
-Pipeline (Windows): Windows.Graphics.Capture (monitor or window, cursor on, yellow border off where Windows allows) -> D3D11 texture -> crop on the GPU, BGRA to NV12 with the D3D11 video processor -> Media Foundation hardware H.264 encoder sharing the same D3D11 device (`IMFDXGIDeviceManager`, zero copy) -> fragmented MP4. Audio: WASAPI loopback (PC sound) + mic (`wasapi` crate, same `windows` 0.62), stamped with the same clock as video (QPC), silence filled when nothing plays, AAC through Media Foundation. A frame pacer repeats the last frame when the screen is still, so the frame rate stays constant.
+Pipeline (Windows; capture method changed by the step 1b measurements below): DXGI Desktop Duplication (WGC only for single-window capture) -> D3D11 texture -> crop on the GPU, BGRA to NV12 with the D3D11 video processor -> Media Foundation hardware H.264 encoder sharing the same D3D11 device (`IMFDXGIDeviceManager`, zero copy) -> fragmented MP4. Audio: WASAPI loopback (PC sound) + mic (`wasapi` crate, same `windows` 0.62), stamped with the same clock as video (QPC), silence filled when nothing plays, AAC through Media Foundation. A frame pacer repeats the last frame when the screen is still, so the frame rate stays constant.
 
 Quality defaults: native resolution, 60 fps (30 selectable), quality-based rate control tuned for sharp text, B-frames 2, no lookahead; even width/height.
 
@@ -389,3 +389,29 @@ Tools (throwaway, `src-tauri/examples/`): `rec_spike` records the primary monito
 
 - **Why:** CPU and graphics share one 15 W budget; graphics work lowers the CPU clock (154% -> 136%), so the job slows even though the recorder itself uses 2-5% CPU. Most of the cost is the capture (WGC + compositor), then the encode; it roughly doubles from 30 to 60 fps.
 - **Verdict: go, with work to do.** The pipeline is proven (hardware encode, sharp 1080p, far better quality than the owner's OBS), but this first version is not yet lighter than OBS on a 15 W laptop: 1080p30 slows heavy work ~24% vs OBS ~5-15% (OBS records 720p at about a third of the bitrate). Next experiments, measured the same way: DXGI Desktop Duplication instead of WGC (OBS's display capture), our own Media Foundation sink writer (fewer copies, Intel low-power encode), skip encoding while the screen is still, and 30 fps as the default for tutorials.
+
+### Step 1b results: a pipeline lighter than OBS (2026-12-06)
+
+New spike `src-tauri/examples/mf_spike.rs`: DXGI Desktop Duplication -> copy into a ring of 8 GPU textures -> Media Foundation sink writer with hardware transforms, sharing ONE D3D11 device (`IMFDXGIDeviceManager`), H.264 High profile. `dxgi_spike.rs` measures capture alone. OBS was started fresh for each of its runs (`--startrecording --minimize-to-tray`) and its file checked to be growing.
+
+Capture alone (30 fps, constantly moving screen): WGC lowered the CPU clock and slowed the job ~15%; **DXGI barely registered** (clock stayed ~154%). So DXGI replaces WGC for screen and area capture.
+
+Head-to-head, heavy job time (two rounds each, same session):
+
+| Screen | Alone | Owner's OBS (x264 720p30) | Ours 1080p30 | Ours 1080p60 | Ours 1080p60, still frames skipped |
+|---|---|---|---|---|---|
+| constantly moving (worst case) | 25.1-25.8 s | 31.3-31.4 s (+23%) | 27.0-27.3 s (+7%) | 28.5-31.7 s (+12-24%) | - |
+| typing, mostly still (tutorial) | 21.7-22.3 s | 26.7-28.5 s (+26%) | - | 24.3-24.8 s (+12%) | **22.6-23.1 s (+4%)** |
+
+- Our recorder process uses 1-2% CPU; the rest of the cost is the shared 15 W budget (GPU work lowers the CPU clock).
+- Scaling to 720p on the GPU cost more than encoding 1080p as is (28.4-29.2 s): always record at native size.
+- Encoder speed settings (`CODECAPI_AVEncCommonQualityVsSpeed` 0, no B-frames, low latency) changed nothing measurable.
+- Skipping unchanged frames also halves the file (9 vs 16 Mbps for the same 70 s).
+
+Still to solve (in the build steps):
+- **Cursor:** DXGI frames have no cursor; draw it ourselves from `DXGI_OUTDUPL_FRAME_INFO` pointer shape/position (GPU blit).
+- **Frame rate vs editors:** skipping still frames gives a variable frame rate. Players and Premiere are fine; DaVinci Resolve drifts on VFR (research). Decide in step 5: light default + an "editor-friendly constant frame rate" setting (+~8% cost), or another way.
+- Teardown: release every Media Foundation object before `MFShutdown` (the spike crashed on exit until it skipped the call).
+- Media Foundation doesn't report the hardware encoder's name through the MFT attributes; the GPU video engine load is the proof it runs on Quick Sync.
+
+**Verdict:** the target is met on the owner's laptop. 1080p60 with still frames skipped slows heavy work ~4% vs ~26% for OBS at 720p30, at much higher quality. Next: step 2, the real video engine (area/window, cursor, frame pacing, encoder fallback) built on this pipeline.

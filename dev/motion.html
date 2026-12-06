@@ -1,25 +1,39 @@
 <!doctype html>
-<!-- Recording tests: a screen that never stops changing (scrolling code, a moving box, a frame counter). Open http://localhost:1430/dev/motion.html. -->
+<!-- Recording tests. Open http://localhost:1430/dev/motion.html
+     - default: worst case, a screen that never stops changing (scrolling code, moving box, frame counter)
+     - ?typing: a realistic tutorial screen, mostly still: code typed a few characters a second -->
 <html><head><meta charset="utf-8"><title>Recording test: motion</title>
 <style>
 html,body{margin:0;height:100%;background:#0f1117;color:#e6e6e6;font:15px/1.5 Consolas,monospace;overflow:hidden}
 #n{position:fixed;top:12px;right:16px;font-size:64px;color:#7cf}
 #box{position:fixed;width:120px;height:120px;background:linear-gradient(135deg,#f6a,#6af);border-radius:16px}
-#log{position:absolute;left:16px;top:0;width:70%}
+#log{position:absolute;left:16px;top:0;width:70%;white-space:pre}
 </style></head><body>
 <div id="log"></div><div id="box"></div><div id="n">0</div>
 <script>
-// Looks like a tutorial screen: code scrolling, a moving element, a frame counter.
 const log = document.getElementById('log'), n = document.getElementById('n'), box = document.getElementById('box');
-let f = 0, y = 0;
 const words = ['const', 'let', 'await', 'fetch(url)', 'render()', 'useState', '=>', 'return', 'export default', 'npm run dev'];
-for (let i = 0; i < 400; i++) { const d = document.createElement('div'); d.textContent = `${String(i).padStart(4)}  ` + Array.from({length: 8}, (_, j) => words[(i * 7 + j * 3) % words.length]).join(' '); log.append(d); }
-function tick(t) {
-  f++; n.textContent = f;
-  y = (y + 2) % (400 * 22 - innerHeight); log.style.transform = `translateY(${-y}px)`;
-  box.style.left = (innerWidth - 140) * (0.5 + 0.5 * Math.sin(t / 700)) + 'px';
-  box.style.top = (innerHeight - 140) * (0.5 + 0.5 * Math.cos(t / 900)) + 'px';
+const line = (i) => `${String(i).padStart(4)}  ` + Array.from({length: 8}, (_, j) => words[(i * 7 + j * 3) % words.length]).join(' ');
+if (location.search.includes('typing')) {
+  // Mostly still, like someone coding: ~8 characters a second, a new line now and then.
+  box.remove(); n.remove();
+  let text = '', i = 0, src = '';
+  setInterval(() => {
+    if (!src) src = line(i++) + '\n';
+    text += src[0]; src = src.slice(1);
+    const lines = text.split('\n');
+    log.textContent = lines.slice(-Math.floor(innerHeight / 22)).join('\n') + '▌';
+  }, 125);
+} else {
+  for (let i = 0; i < 400; i++) { const d = document.createElement('div'); d.textContent = line(i); log.append(d); }
+  let f = 0, y = 0;
+  const tick = (t) => {
+    f++; n.textContent = f;
+    y = (y + 2) % (400 * 22 - innerHeight); log.style.transform = `translateY(${-y}px)`;
+    box.style.left = (innerWidth - 140) * (0.5 + 0.5 * Math.sin(t / 700)) + 'px';
+    box.style.top = (innerHeight - 140) * (0.5 + 0.5 * Math.cos(t / 900)) + 'px';
+    requestAnimationFrame(tick);
+  };
   requestAnimationFrame(tick);
 }
-requestAnimationFrame(tick);
 </script></body></html>
