@@ -533,11 +533,13 @@ fn audio(mics: &[bool], start: &AtomicU64, stop: &AtomicBool, paused: &AtomicBoo
             }
             retry_at = now + 5_000_000;
         }
-        if t0 != 0 && pause_from.is_none() {
-            let now_pos = pos(now).max(0) as u64;
+        // Stopping while paused (Stop always pauses first): the timeline ended at the pause.
+        if t0 != 0 && (pause_from.is_none() || stopping) {
+            let now_pos = pos(pause_from.unwrap_or(now)).max(0) as u64;
             for lane in &mut mixer.lanes {
                 // Silence for a source that sends nothing (loopback while no app plays sound,
                 // a device being reopened). Kept 50 ms behind, so late packets still fit.
+                // On stop every lane is filled to the end, or the mixer drops the tail.
                 if stopping {
                     lane.fill_to(now_pos);
                 } else if now_pos > lane.end() + RATE / 10 {
