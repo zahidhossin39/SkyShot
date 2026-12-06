@@ -155,10 +155,15 @@ fn monitors() -> Vec<(Monitor, RECT, IDXGIAdapter1, IDXGIOutput1)> {
     out
 }
 
+/// The monitors as they are now (cheap; re-read it, they change when docking or switching modes).
+pub fn monitors_now() -> Vec<Monitor> {
+    monitors().into_iter().map(|(m, ..)| m).collect()
+}
+
 /// What this PC can record with: every encoder (hardware first), and every monitor.
 pub fn probe() -> Result<Caps, String> {
     let _mf = Mf::start()?;
-    let mut caps = Caps { monitors: monitors().into_iter().map(|(m, ..)| m).collect(), ..Default::default() };
+    let mut caps = Caps { monitors: monitors_now(), ..Default::default() };
     for hardware in [true, false] {
         for codec in [Codec::H264, Codec::Hevc, Codec::Av1] {
             caps.encoders.extend(unsafe { encoders(codec, hardware) });

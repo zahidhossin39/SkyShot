@@ -67,13 +67,17 @@ mod imp {
         ACTIVE.lock().unwrap().is_some()
     }
 
-    /// Probed once (it loads every encoder, ~0.5 s), then kept.
-    fn caps() -> Result<&'static Caps, String> {
-        if let Some(c) = CAPS.get() {
-            return Ok(c);
-        }
-        let c = recorder::probe()?;
-        Ok(CAPS.get_or_init(|| c))
+    /// Encoders are probed once (it loads every encoder, ~0.5 s) and kept; monitors are read
+    /// fresh each time, since docking or a resolution change alters them.
+    fn caps() -> Result<Caps, String> {
+        let cached = match CAPS.get() {
+            Some(c) => c,
+            None => {
+                let c = recorder::probe()?;
+                CAPS.get_or_init(|| c)
+            }
+        };
+        Ok(Caps { monitors: recorder::monitors_now(), ..cached.clone() })
     }
 
     fn request(s: &settings::Settings, (w, h): (u32, u32), refresh_hz: u32) -> Request {
@@ -96,7 +100,7 @@ mod imp {
         };
         let screen = caps.monitors.iter().find(|m| (m.x, m.y) == (0, 0)).or(caps.monitors.first()).copied();
         let (sw, sh, hz) = screen.map_or((1920, 1080, 60), |m| (m.width, m.height, m.refresh_hz));
-        let full = recorder::plan(caps, &request(&settings::Settings::default(), (sw, sh), hz)).ok();
+        let full = recorder::plan(&caps, &request(&settings::Settings::default(), (sw, sh), hz)).ok();
         let best = full.as_ref().map(|p| p.encoder.clone()).or_else(|| caps.encoders.first().cloned());
         let (max_w, max_h) = best.as_ref().map_or((0, 0), |e| (e.max_width, e.max_height));
         // Native first, then the usual steps below it.
@@ -108,7 +112,7 @@ mod imp {
         if hw {
             fps.extend([120, 144].into_iter().filter(|&f| f <= hz));
         }
-        let plan = recorder::plan(caps, &request(&s, (sw, sh), hz)).ok().map(|p| (p.width, p.height, p.fps, (p.bitrate as f64 / 1e5).round() / 10.0));
+        let plan = recorder::plan(&caps, &request(&s, (sw, sh), hz)).ok().map(|p| (p.width, p.height, p.fps, (p.bitrate as f64 / 1e5).round() / 10.0));
         RecordCaps {
             supported: !caps.encoders.is_empty(),
             encoder: best.as_ref().map_or_else(String::new, |e| e.name.clone()),
@@ -157,7 +161,7 @@ mod imp {
             Some(h) => (Source::Window(h), recorder::window_size(h)?),
             None => (Source::Screen { origin, area: (!whole).then_some(area) }, (area.2 & !1, area.3 & !1)),
         };
-        let plan = recorder::plan(caps, &request(&s, size, mon.refresh_hz))?;
+        let plan = recorder::plan(&caps, &request(&s, size, mon.refresh_hz))?;
         let dir = settings::rec_dir(app, &s);
         std::fs::create_dir_all(&dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
         let path = dir.join(format!("Sky Shot {}.mp4", chrono::Local::now().format("%Y-%m-%d %H-%M-%S")));

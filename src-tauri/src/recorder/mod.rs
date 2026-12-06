@@ -17,7 +17,7 @@ mod wasapi;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{part_path, probe, recover, window_size, Options, Recording, Source, Stats, Target};
+pub use win::{monitors_now, part_path, probe, recover, window_size, Options, Recording, Source, Stats, Target};
 
 use serde::Serialize;
 
