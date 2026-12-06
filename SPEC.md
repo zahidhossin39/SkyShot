@@ -454,3 +454,18 @@ Code: `src-tauri/src/recorder/` (`mod.rs` pure planning + tests, `win.rs` Window
 - **Done:** saved to Videos\Sky Shot (`Sky Shot <date time>.mp4`, folder changeable), copied to the clipboard as a file (paste into Explorer, a chat, an upload page), card with a thumbnail of the area; clicking it shows the file in its folder. No mic (none, or blocked in privacy settings): records without it and says so on the bar. Quitting mid-recording finishes the file first; a crash leaves a part that is recovered (with a card) at the next start.
 - **Settings → Recording:** what this PC records with (encoder, GPU or CPU, largest size), Resolution (Native + smaller steps the encoder allows), Frame rate (Auto, 30, 60, plus 120/144 only with a GPU encoder and a fast enough screen), Quality, Microphone, PC sound, Mouse pointer, "For video editors" (constant frame rate, on by default), folder; a line shows what the main screen records at (size, fps, Mbps, MB a minute). Recording is Windows-only for now; the row, key and page say so elsewhere.
 - Verified in the dev app (temporary CLI hooks, removed): full-screen recording with a 2 s pause of 8 s gave a 5.9 s 1920x1080 60 fps MP4 with 3 audio tracks, no part left, file on the clipboard, card shown and hidden from capture. Overlay record mode, window click, Enter and the M button checked in `dev/mock-overlay.html?mode=record`; the card in `dev/mock-toast.html`; the Settings page in `dev/mock-settings.html`. The real overlay (record mode by hand) needs the owner's hand test (computer use can't drive the dev build).
+
+### Step 6: full engine vs OBS (2026-12-06, Claude's self-test)
+
+Same heavy job as step 1b, `dev/motion.html` animating at 61 fps, the full engine (pointer, mic + PC sound, fragmented MP4, remux) via `rec_engine`, OBS started fresh each run and its file checked afterwards.
+
+| Run (job time, CPU clock) | Alone | OBS x264 720p30 | Ours 1080p60 CFR | Ours 1080p60 VFR | Ours 720p30 |
+|---|---|---|---|---|---|
+| round 1, cool | 30.4 s, 144% | 32.9 s, 142% (+8%) | 32.3 s, 143% (+6%) | 33.0 s, 142% (+9%) | |
+| round 2, hot | 33.9 s, 134% | 36.7 s, 125% | 40.9 s, 122% | 35.1 s, 131% | |
+| same size, alternating | 26.6-31.2 s, 141-151% | 30.2 / 34.2 s | | | 33.9 / 35.3 s |
+
+- **Recorder's own CPU:** ours 1.9-3.0%, OBS 7.2-7.6%, while ours records 2.25x the pixels at twice the frame rate (GPU video engine 28-32% at 1080p60, 8% at 720p30).
+- **Heavy job slowdown:** within the noise. "Alone" alone ranged 26.6-33.9 s in one session as the laptop heated (clock 122-151%), larger than any recorder's effect. In the one cool, stable round, ours at 1080p60 cost about the same as OBS at 720p30. Ours lowers the CPU clock a little (the GPU shares the 15 W budget); OBS uses more CPU time instead.
+- 720p30 is not lighter for us: scaling on the GPU costs about what it saves (as in step 1b). Native size stays the default.
+- **Verdict:** on par with OBS for background work on this 15 W laptop, at far higher quality (1080p60, 3 audio tracks, crash-safe), with a third of OBS's CPU. Not the clear win step 1b's spike suggested; the step 1b numbers came from a different moving test screen. The owner's real tutorial session is the final judge.
