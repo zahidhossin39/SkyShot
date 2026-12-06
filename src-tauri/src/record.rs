@@ -3,7 +3,7 @@
 //! notification card is the Stop / Pause bar: it's excluded from capture, so it never shows
 //! in the video. The engine is `recorder`.
 
-use crate::{settings, state::AppState, toast};
+use crate::{settings, state::AppState};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
@@ -34,6 +34,7 @@ pub use imp::*;
 #[cfg(windows)]
 mod imp {
     use super::*;
+    use crate::toast;
     use crate::recorder::{self, Caps, Options, Recording, Request, Source, Target};
     use std::path::PathBuf;
     use std::sync::{Mutex, OnceLock};
