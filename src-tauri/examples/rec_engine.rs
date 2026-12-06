@@ -2,7 +2,8 @@
 //!   rec_engine probe
 //!   rec_engine <secs> <out.mp4> [key=value ...]
 //! keys: quality=low|standard|high|max  fps=N  codec=h264|hevc|av1  maxh=N  area=x,y,w,h
-//!       vfr=1  cpu=1 (only software encoders)  pause=a-b (seconds)
+//!       vfr=1  cpu=1 (only software encoders)  pause=a-b (seconds)  cursor=0 (leave it out)
+//!       window=<hwnd> (record one window)
 
 #[cfg(windows)]
 fn main() -> Result<(), String> {
@@ -29,7 +30,11 @@ fn main() -> Result<(), String> {
         let v: Vec<u32> = s.split(',').map(|n| n.parse().unwrap()).collect();
         (v[0], v[1], v[2], v[3])
     });
-    let (w, h) = area.map_or((mon.width, mon.height), |a| (a.2, a.3));
+    let window = kv("window").map(|v| v.parse::<isize>().unwrap());
+    let (w, h) = match window {
+        Some(hwnd) => window_size(hwnd)?,
+        None => area.map_or((mon.width, mon.height), |a| (a.2, a.3)),
+    };
     let req = Request {
         width: w,
         height: h,
@@ -51,7 +56,8 @@ fn main() -> Result<(), String> {
     let plan = plan(&caps, &req)?;
     println!("plan: {} {}x{} {} fps {:.1} Mbps ({})", if plan.encoder.hardware { "GPU" } else { "CPU" }, plan.width, plan.height, plan.fps, plan.bitrate as f64 / 1e6, plan.encoder.name);
     // Primary monitor is at (0,0) in desktop coordinates.
-    let rec = Recording::start(Target { origin: (0, 0), area }, plan, kv("vfr").is_some(), &out)?;
+    let source = window.map_or(Source::Screen { origin: (0, 0), area }, Source::Window);
+    let rec = Recording::start(Target { source, cursor: kv("cursor").as_deref() != Some("0") }, plan, kv("vfr").is_some(), &out)?;
     let start = std::time::Instant::now();
     let pause = kv("pause").map(|p| {
         let (a, b) = p.split_once('-').unwrap();

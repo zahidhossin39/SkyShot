@@ -10,9 +10,11 @@
 //! 1080p60 vs ~26% for OBS (x264 720p30).
 
 #[cfg(windows)]
+mod gpu_cursor;
+#[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{probe, Recording, Stats, Target};
+pub use win::{probe, window_size, Recording, Source, Stats, Target};
 
 use serde::Serialize;
 
@@ -151,9 +153,96 @@ pub fn plan(caps: &Caps, req: &Request) -> Result<Plan, String> {
     Ok(Plan { encoder: encoder.clone(), width: w, height: h, fps, bitrate: bits.clamp(MIN_BITRATE, MAX_BITRATE) as u32 })
 }
 
+/// The three pointer formats Windows hands out (DXGI_OUTDUPL_POINTER_SHAPE_TYPE_*).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShapeKind {
+    /// 1 bpp AND mask over 1 bpp XOR mask (the classic arrow and text I-beam).
+    Monochrome,
+    /// BGRA with alpha.
+    Color,
+    /// BGRA where alpha is a mask: 0 = draw the colour, 0xFF = XOR it with the screen.
+    MaskedColor,
+}
+
+/// A pointer shape ready to draw: `color` is BGRA blended normally (straight alpha);
+/// `invert`, when present, is white where the screen under the pointer gets inverted.
+#[derive(Debug, PartialEq)]
+pub struct CursorImage {
+    pub width: u32,
+    pub height: u32,
+    pub color: Vec<u8>,
+    pub invert: Option<Vec<u8>>,
+}
+
+pub fn cursor_image(kind: ShapeKind, width: u32, height: u32, pitch: u32, data: &[u8]) -> CursorImage {
+    let (w, p) = (width as usize, pitch as usize);
+    let h = if kind == ShapeKind::Monochrome { height / 2 } else { height } as usize;
+    let mut color = vec![0u8; w * h * 4];
+    let mut invert = vec![0u8; w * h * 4];
+    let mut inverts = false;
+    for y in 0..h {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            // XOR with the screen can't be blended exactly; inverting is what it looks like
+            // for the pointers that use it (white XOR = invert).
+            let (px, inv) = match kind {
+                ShapeKind::Monochrome => {
+                    let bit = |row: usize| (data[row * p + x / 8] >> (7 - x % 8)) & 1;
+                    match (bit(y), bit(y + h)) {
+                        (0, 0) => ([0, 0, 0, 255], false),
+                        (0, _) => ([255, 255, 255, 255], false),
+                        (_, 0) => ([0; 4], false),
+                        _ => ([0; 4], true),
+                    }
+                }
+                ShapeKind::Color => {
+                    let s = &data[y * p + x * 4..][..4];
+                    ([s[0], s[1], s[2], s[3]], false)
+                }
+                ShapeKind::MaskedColor => {
+                    let s = &data[y * p + x * 4..][..4];
+                    match (s[3], s[0] | s[1] | s[2]) {
+                        (0, _) => ([s[0], s[1], s[2], 255], false),
+                        (_, 0) => ([0; 4], false),
+                        _ => ([0; 4], true),
+                    }
+                }
+            };
+            color[i..i + 4].copy_from_slice(&px);
+            if inv {
+                invert[i..i + 4].copy_from_slice(&[255; 4]);
+                inverts = true;
+            }
+        }
+    }
+    CursorImage { width, height: h as u32, color, invert: inverts.then_some(invert) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn monochrome_pointer_gives_black_white_clear_and_invert() {
+        // One 8 px row: AND mask then XOR mask. Pixels: black, white, clear, invert, repeated.
+        let img = cursor_image(ShapeKind::Monochrome, 8, 2, 1, &[0b0011_0011, 0b0101_0101]);
+        assert_eq!((img.width, img.height), (8, 1));
+        let px = |i: usize| &img.color[i * 4..i * 4 + 4];
+        assert_eq!((px(0), px(1), px(2), px(3)), (&[0, 0, 0, 255][..], &[255; 4][..], &[0; 4][..], &[0; 4][..]));
+        let inv = img.invert.unwrap();
+        assert_eq!((inv[3 * 4], inv[2 * 4], inv[7 * 4]), (255, 0, 255), "only AND=1 XOR=1 pixels invert");
+    }
+
+    #[test]
+    fn colour_pointers_keep_alpha_and_masked_ones_split() {
+        let img = cursor_image(ShapeKind::Color, 1, 1, 4, &[10, 20, 30, 128]);
+        assert_eq!((img.color, img.invert), (vec![10, 20, 30, 128], None));
+        // Pitch wider than the row; pixels: opaque colour, transparent, XOR (inverted).
+        let data = [1, 2, 3, 0, 0, 0, 0, 255, 255, 255, 255, 255, 9, 9, 9, 9];
+        let img = cursor_image(ShapeKind::MaskedColor, 3, 1, 16, &data);
+        assert_eq!(img.color, vec![1, 2, 3, 255, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(img.invert.unwrap()[8..12], [255; 4]);
+    }
 
     fn enc(codec: Codec, hardware: bool, max: (u32, u32)) -> Encoder {
         Encoder { name: format!("{codec:?}"), codec, hardware, max_width: max.0, max_height: max.1 }

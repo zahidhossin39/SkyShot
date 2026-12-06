@@ -1,6 +1,7 @@
 //! Windows recorder: DXGI Desktop Duplication -> ring of GPU textures -> Media Foundation sink
 //! writer, all on one D3D11 device (no CPU copies). See mod.rs for why DXGI, not WGC.
 
+use super::gpu_cursor::CursorPass;
 use super::{Caps, Codec, Encoder, Monitor, Plan};
 use std::sync::{
     Arc,
@@ -8,8 +9,16 @@ use std::sync::{
     mpsc,
 };
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HMODULE, RECT};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
+use windows::Foundation::TimeSpan;
+use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Graphics::SizeInt32;
+use windows::Win32::Foundation::{HMODULE, HWND, RECT};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
+use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::*;
@@ -164,12 +173,20 @@ pub fn probe() -> Result<Caps, String> {
 
 // ------------------------------------------------------------------------------- recording
 
-/// What to record: the monitor whose top-left is at `origin` (desktop px), and optionally an
-/// area inside it (monitor px). Found by position, so it can't mix up monitor numbering.
+#[derive(Clone, Copy, Debug)]
+pub enum Source {
+    /// The monitor whose top-left is at `origin` (physical desktop px), optionally an area
+    /// inside it (monitor px). Found by position, so it can't mix up monitor numbering.
+    Screen { origin: (i32, i32), area: Option<(u32, u32, u32, u32)> },
+    /// One window (its HWND), even while other windows cover it.
+    Window(isize),
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Target {
-    pub origin: (i32, i32),
-    pub area: Option<(u32, u32, u32, u32)>,
+    pub source: Source,
+    /// Draw the mouse pointer.
+    pub cursor: bool,
 }
 
 #[derive(Debug, Default)]
@@ -181,6 +198,17 @@ pub struct Stats {
     pub recovered: u32,
 }
 
+fn capture_item(hwnd: isize) -> R<GraphicsCaptureItem> {
+    let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+    unsafe { interop.CreateForWindow(HWND(hwnd as _)) }
+}
+
+/// The size a window records at (physical px, even), to plan with.
+pub fn window_size(hwnd: isize) -> Result<(u32, u32), String> {
+    let s = capture_item(hwnd).and_then(|i| i.Size()).map_err(err)?;
+    Ok((s.Width.max(0) as u32 & !1, s.Height.max(0) as u32 & !1))
+}
+
 /// A recording in progress. Dropping it without `stop` still finalizes the file.
 pub struct Recording {
     stop: Arc<AtomicBool>,
@@ -189,7 +217,7 @@ pub struct Recording {
 }
 
 impl Recording {
-    /// `skip_still`: write nothing while the screen doesn't change (variable frame rate,
+    /// `skip_still`: write nothing while the picture doesn't change (variable frame rate,
     /// lightest); otherwise repeat the last frame (constant frame rate, what editors like).
     pub fn start(target: Target, plan: Plan, skip_still: bool, path: &std::path::Path) -> Result<Self, String> {
         let (stop, paused) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
@@ -229,16 +257,199 @@ impl Drop for Recording {
 /// several frames later.
 const RING: usize = 8;
 
-struct Capture {
-    output: IDXGIOutput1,
-    device: ID3D11Device,
-    dup: IDXGIOutputDuplication,
+struct Frame {
+    /// The latest picture without the pointer; each frame written is clean + pointer.
+    clean: ID3D11Texture2D,
+    clean_view: ID3D11RenderTargetView,
+    ring: Vec<ID3D11Texture2D>,
+    views: Vec<ID3D11RenderTargetView>,
+    /// x, y, w, h on the monitor (window capture: 0, 0, w, h).
+    area: (u32, u32, u32, u32),
 }
 
-impl Capture {
-    fn duplicate(&mut self) -> R<()> {
-        self.dup = unsafe { self.output.DuplicateOutput(&self.device)? };
-        Ok(())
+/// Where pictures come from.
+enum Grabber {
+    /// DXGI Desktop Duplication: nearly free, whole monitor, pointer drawn by us.
+    Screen { output: IDXGIOutput1, dup: IDXGIOutputDuplication, pointer: Option<CursorPass> },
+    /// Windows.Graphics.Capture: one window, pointer drawn by Windows.
+    Window { pool: Direct3D11CaptureFramePool, session: GraphicsCaptureSession, device: IDirect3DDevice, size: SizeInt32 },
+}
+
+unsafe fn rtv(device: &ID3D11Device, t: &ID3D11Texture2D) -> R<ID3D11RenderTargetView> {
+    let mut v = None;
+    unsafe { device.CreateRenderTargetView(t, None, Some(&mut v))? };
+    Ok(v.unwrap())
+}
+
+unsafe fn d3d_device(adapter: Option<&IDXGIAdapter1>) -> R<(ID3D11Device, ID3D11DeviceContext)> {
+    unsafe {
+        let (mut device, mut ctx) = (None, None);
+        // With an adapter the driver type must be UNKNOWN; without one, the default GPU.
+        let kind = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
+        let adapter: Option<IDXGIAdapter> = adapter.map(|a| a.cast()).transpose()?;
+        D3D11CreateDevice(
+            adapter.as_ref(),
+            kind,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            Some(&mut ctx),
+        )?;
+        let device = device.unwrap();
+        // Media Foundation uses the device from its own threads.
+        let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+        Ok((device, ctx.unwrap()))
+    }
+}
+
+impl Grabber {
+    /// Waits up to `wait_ms` for news and copies a new picture into `frame.clean`.
+    /// Returns (got a picture, the frame changed).
+    unsafe fn grab(&mut self, device: &ID3D11Device, ctx: &ID3D11DeviceContext, frame: &Frame, wait_ms: u32, stats: &mut Stats) -> Result<(bool, bool), String> {
+        let (x, y, w, h) = frame.area;
+        match self {
+            Grabber::Screen { output, dup, pointer } => unsafe {
+                let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+                let mut res = None;
+                match dup.AcquireNextFrame(wait_ms, &mut info, &mut res) {
+                    Ok(()) => {
+                        let mut changed = pointer.as_mut().is_some_and(|p| p.update(dup, &info, frame.area));
+                        let mut got = false;
+                        if info.LastPresentTime != 0 && let Some(tex) = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok()) {
+                            let crop = D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
+                            ctx.CopySubresourceRegion(&frame.clean, 0, 0, 0, 0, &tex, 0, Some(&crop));
+                            (got, changed) = (true, true);
+                        }
+                        let _ = dup.ReleaseFrame();
+                        Ok((got, changed))
+                    }
+                    Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => Ok((false, false)),
+                    // UAC prompt, lock screen, full-screen app, mode change: get the screen back
+                    // and keep the timeline going with the last frame meanwhile.
+                    Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
+                        std::thread::sleep(Duration::from_millis(100));
+                        if let Ok(d) = output.DuplicateOutput(device) {
+                            *dup = d;
+                            stats.recovered += 1;
+                        }
+                        Ok((false, false))
+                    }
+                    Err(e) => Err(err(e)),
+                }
+            },
+            Grabber::Window { pool, device: winrt, size, .. } => {
+                // Polled, not waited on: the main loop sleeps to the frame time anyway. Take
+                // the newest frame, dropping older ones.
+                let mut latest = None;
+                while let Ok(f) = pool.TryGetNextFrame() {
+                    latest = Some(f);
+                }
+                let Some(f) = latest else { return Ok((false, false)) };
+                let content = f.ContentSize().map_err(err)?;
+                unsafe {
+                    if content != *size {
+                        // The window was resized: new buffers; the old picture is wiped so no
+                        // stale strip stays at the right or bottom edge.
+                        pool.Recreate(&*winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, content).map_err(err)?;
+                        *size = content;
+                        ctx.ClearRenderTargetView(&frame.clean_view, &[0.0, 0.0, 0.0, 1.0]);
+                    }
+                    let tex: ID3D11Texture2D = f.Surface().and_then(|s| s.cast::<IDirect3DDxgiInterfaceAccess>()).and_then(|a| a.GetInterface()).map_err(err)?;
+                    // Bigger than at the start: the top-left part (the recording's size is fixed).
+                    let (cw, ch) = ((content.Width.max(0) as u32).min(w), (content.Height.max(0) as u32).min(h));
+                    if cw > 0 && ch > 0 {
+                        let crop = D3D11_BOX { left: 0, top: 0, front: 0, right: cw, bottom: ch, back: 1 };
+                        ctx.CopySubresourceRegion(&frame.clean, 0, 0, 0, 0, &tex, 0, Some(&crop));
+                    }
+                }
+                let _ = f.Close();
+                Ok((true, true))
+            }
+        }
+    }
+
+    unsafe fn draw_pointer(&self, ctx: &ID3D11DeviceContext, view: &ID3D11RenderTargetView, area: (u32, u32, u32, u32)) {
+        if let Grabber::Screen { pointer: Some(p), .. } = self {
+            unsafe { p.draw(ctx, view, area) };
+        }
+    }
+
+    fn close(&self) {
+        if let Grabber::Window { pool, session, .. } = self {
+            let _ = session.Close();
+            let _ = pool.Close();
+        }
+    }
+}
+
+type Setup = (ID3D11Device, ID3D11DeviceContext, Grabber, IMFSinkWriter, Frame);
+
+fn setup(target: &Target, plan: &Plan, path: &std::path::Path) -> Result<Setup, String> {
+    unsafe {
+        let (device, ctx, grabber, (x, y, w, h)) = match target.source {
+            Source::Screen { origin, area } => {
+                let (mon, _, adapter, output) = monitors()
+                    .into_iter()
+                    .find(|(_, r, ..)| (r.left, r.top) == origin)
+                    .ok_or("That monitor isn't connected any more")?;
+                let (mw, mh) = (mon.width, mon.height);
+                // Made even like plan() does (encoders need even sizes). Not clamped: the plan
+                // was made for this size, so an area off the screen is the caller's bug.
+                let (x, y, w, h) = area.unwrap_or((0, 0, mw, mh));
+                let (w, h) = (w & !1, h & !1);
+                if w < 2 || h < 2 || x + w > mw || y + h > mh {
+                    return Err(format!("The area {w}x{h} at {x},{y} isn't inside the {mw}x{mh} screen"));
+                }
+                // The device must live on the GPU that drives this monitor.
+                let (device, ctx) = d3d_device(Some(&adapter)).map_err(err)?;
+                let dup = output.DuplicateOutput(&device).map_err(err)?;
+                let pointer = if target.cursor { Some(CursorPass::new(&device).map_err(err)?) } else { None };
+                (device, ctx, Grabber::Screen { output, dup, pointer }, (x, y, w, h))
+            }
+            Source::Window(hwnd) => {
+                let item = capture_item(hwnd).map_err(|_| "That window can't be recorded (closed, or a system window)".to_string())?;
+                let size = item.Size().map_err(err)?;
+                let (w, h) = (size.Width.max(0) as u32 & !1, size.Height.max(0) as u32 & !1);
+                if w < 2 || h < 2 {
+                    return Err("The window is too small to record".into());
+                }
+                let (device, ctx) = d3d_device(None).map_err(err)?;
+                let winrt: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&device.cast::<IDXGIDevice>().map_err(err)?).and_then(|d| d.cast()).map_err(err)?;
+                let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size).map_err(err)?;
+                let session = pool.CreateCaptureSession(&item).map_err(err)?;
+                session.SetIsCursorCaptureEnabled(target.cursor).map_err(err)?;
+                // Newer Windows only; older ones just keep their defaults.
+                let _ = session.SetIsBorderRequired(false); // no yellow frame around the window
+                let _ = session.SetMinUpdateInterval(TimeSpan { Duration: 10_000_000 / plan.fps as i64 }); // no wasted frames
+                session.StartCapture().map_err(err)?;
+                (device, ctx, Grabber::Window { pool, session, device: winrt, size }, (0, 0, w, h))
+            }
+        };
+        let writer = writer(&device, plan, (w, h), path).map_err(err)?;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            ..Default::default()
+        };
+        let texture = || -> R<ID3D11Texture2D> {
+            let mut t = None;
+            device.CreateTexture2D(&desc, None, Some(&mut t))?;
+            Ok(t.unwrap())
+        };
+        let clean = texture().map_err(err)?;
+        let clean_view = rtv(&device, &clean).map_err(err)?;
+        let ring = (0..RING).map(|_| texture()).collect::<R<Vec<_>>>().map_err(err)?;
+        let views = ring.iter().map(|t| rtv(&device, t)).collect::<R<Vec<_>>>().map_err(err)?;
+        Ok((device, ctx, grabber, writer, Frame { clean, clean_view, ring, views, area: (x, y, w, h) }))
     }
 }
 
@@ -251,64 +462,10 @@ fn run(
     paused: &AtomicBool,
     ready: mpsc::Sender<Result<(), String>>,
 ) -> Result<Stats, String> {
+    // Window capture is a WinRT API; fails harmlessly if this thread is already initialized.
+    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
     let _mf = Mf::start()?;
-    let setup = || -> Result<_, String> {
-        // Origins are physical desktop px in a DPI-aware process (the app is).
-        let (mon, _, adapter, output) = monitors()
-            .into_iter()
-            .find(|(_, r, ..)| (r.left, r.top) == target.origin)
-            .ok_or("That monitor isn't connected any more")?;
-        let (mon_w, mon_h) = (mon.width, mon.height);
-        // Made even like plan() does (encoders need even sizes). Not clamped: the plan was made
-        // for this size, so an area off the screen is the caller's bug, not something to hide.
-        let (x, y, w, h) = target.area.unwrap_or((0, 0, mon_w, mon_h));
-        let (w, h) = (w & !1, h & !1);
-        if w < 2 || h < 2 || x + w > mon_w || y + h > mon_h {
-            return Err(format!("The area {w}x{h} at {x},{y} isn't inside the {mon_w}x{mon_h} screen"));
-        }
-        unsafe {
-            // The device must live on the GPU that drives this monitor.
-            let (mut device, mut ctx) = (None, None);
-            D3D11CreateDevice(
-                &adapter,
-                D3D_DRIVER_TYPE_UNKNOWN,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut ctx),
-            )
-            .map_err(err)?;
-            let (device, ctx) = (device.unwrap(), ctx.unwrap());
-            // Media Foundation uses the device from its own threads.
-            let _ = device.cast::<ID3D11Multithread>().map_err(err)?.SetMultithreadProtected(true);
-            let dup = output.DuplicateOutput(&device).map_err(err)?;
-            let writer = writer(&device, &plan, (w, h), path).map_err(err)?;
-            let desc = D3D11_TEXTURE2D_DESC {
-                Width: w,
-                Height: h,
-                MipLevels: 1,
-                ArraySize: 1,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-                ..Default::default()
-            };
-            let ring = (0..RING)
-                .map(|_| {
-                    let mut t = None;
-                    device.CreateTexture2D(&desc, None, Some(&mut t)).map(|_| t.unwrap())
-                })
-                .collect::<R<Vec<_>>>()
-                .map_err(err)?;
-            let crop = D3D11_BOX { left: x, top: y, front: 0, right: x + w, bottom: y + h, back: 1 };
-            Ok((Capture { output, device, dup }, ctx, writer, ring, crop))
-        }
-    };
-    let (mut cap, ctx, writer, ring, crop) = match setup() {
+    let (device, ctx, mut grabber, writer, frame) = match setup(&target, &plan, path) {
         Ok(v) => {
             let _ = ready.send(Ok(()));
             v
@@ -325,50 +482,43 @@ fn run(
     let mut stats = Stats::default();
     let start = Instant::now();
     let mut due = start;
-    let (mut active, mut slot, mut have) = (0i64, 0usize, false);
-    while !stop.load(Ordering::SeqCst) {
+    let (mut active, mut slot, mut have, mut dirty) = (0i64, 0usize, false, false);
+    let result = loop {
+        if stop.load(Ordering::SeqCst) {
+            break Ok(());
+        }
         let wait = due.saturating_duration_since(Instant::now()).as_millis() as u32;
-        let changed = unsafe {
-            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
-            let mut res = None;
-            match cap.dup.AcquireNextFrame(wait, &mut info, &mut res) {
-                Ok(()) => {
-                    let fresh = info.LastPresentTime != 0;
-                    if fresh && let Some(tex) = res.and_then(|r| r.cast::<ID3D11Texture2D>().ok()) {
-                        slot = (slot + 1) % RING;
-                        ctx.CopySubresourceRegion(&ring[slot], 0, 0, 0, 0, &tex, 0, Some(&crop));
-                        have = true;
-                    }
-                    let _ = cap.dup.ReleaseFrame();
-                    fresh
-                }
-                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => false,
-                // UAC prompt, lock screen, full-screen app, mode change: get the screen back
-                // and keep the timeline going with the last frame meanwhile.
-                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => {
-                    std::thread::sleep(Duration::from_millis(100));
-                    if cap.duplicate().is_ok() {
-                        stats.recovered += 1;
-                    }
-                    false
-                }
-                Err(e) => return finalize(&writer, stats, start, Err(err(e))),
+        match unsafe { grabber.grab(&device, &ctx, &frame, wait, &mut stats) } {
+            Ok((got, changed)) => {
+                have |= got;
+                dirty |= changed;
             }
-        };
+            Err(e) => break Err(e),
+        }
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
         due += tick;
         if paused.load(Ordering::SeqCst) {
             continue; // paused time is left out of the video
         }
+        let changed = std::mem::take(&mut dirty);
+        if have && changed {
+            // A new texture each time: the encoder may still be reading the previous ones.
+            slot = (slot + 1) % RING;
+            unsafe {
+                ctx.CopyResource(&frame.ring[slot], &frame.clean);
+                grabber.draw_pointer(&ctx, &frame.views[slot], frame.area);
+            }
+        }
         if have && (changed || !skip_still) {
             if changed { stats.fresh += 1 } else { stats.repeated += 1 }
-            if let Err(e) = unsafe { write(&writer, &ring[slot], at(active), at(active + 1) - at(active)) } {
-                return finalize(&writer, stats, start, Err(err(e)));
+            if let Err(e) = unsafe { write(&writer, &frame.ring[slot], at(active), at(active + 1) - at(active)) } {
+                break Err(err(e));
             }
         }
         active += 1;
-    }
-    finalize(&writer, stats, start, Ok(()))
+    };
+    grabber.close();
+    finalize(&writer, stats, start, result)
 }
 
 fn finalize(writer: &IMFSinkWriter, mut stats: Stats, start: Instant, result: Result<(), String>) -> Result<Stats, String> {

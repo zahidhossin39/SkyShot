@@ -59,6 +59,7 @@ windows = { version = "0.62", features = [
   "Win32_System_Registry",
   # Screen recording (recorder/): DXGI capture, Direct3D 11, Media Foundation encoders.
   "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D_Fxc",
   "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
@@ -66,6 +67,12 @@ windows = { version = "0.62", features = [
   "Win32_Media_MediaFoundation",
   "Win32_System_Com",
   "Win32_System_Variant",
+  # Recording one window (Windows.Graphics.Capture): sees it even when covered.
+  "Graphics_Capture",
+  "Graphics_DirectX",
+  "Graphics_DirectX_Direct3D11",
+  "Win32_System_WinRT_Direct3D11",
+  "Win32_System_WinRT_Graphics_Capture",
 ] }
 # Same version Tauri uses; needed to post frames to the overlay via shared memory.
 webview2-com = "0.39"
