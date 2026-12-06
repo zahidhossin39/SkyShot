@@ -57,17 +57,22 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dwm",
   # Hotkeys: is PrtSc taken by Snipping Tool (a registry setting)?
   "Win32_System_Registry",
+  # Screen recording (recorder/): DXGI capture, Direct3D 11, Media Foundation encoders.
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_Media_MediaFoundation",
+  "Win32_System_Com",
+  "Win32_System_Variant",
 ] }
 # Same version Tauri uses; needed to post frames to the overlay via shared memory.
 webview2-com = "0.39"
 
-# Screen-recording spike only (examples/rec_spike.rs); not part of the app.
+# Screen-recording spikes only (examples/rec_spike.rs, dxgi_spike.rs); not part of the app.
 [target.'cfg(windows)'.dev-dependencies]
 windows-capture = "2"
-windows = { version = "0.62", features = [
-  "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
-  "Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Variant",
-] }
 
 # macOS / Linux: what Windows does with its own APIs (AI re-read HTTPS + key storage).
 # Screen capture on Windows and macOS. Linux has its own (screens.rs): xcap's Linux side needs

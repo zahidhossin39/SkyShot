@@ -1,0 +1,236 @@
+//! Screen recording (experiment, SPEC.md "Screen recording").
+//!
+//! Adapts to the machine: `probe()` finds the video encoders this PC really has (hardware on
+//! NVIDIA / AMD / Intel, or Windows' CPU encoder) and the largest frame each accepts, then
+//! `plan()` picks codec, size, frame rate and bitrate for the area being recorded. Native size
+//! up to 8K when an encoder takes it; downscaled only when none does.
+//!
+//! Windows pipeline (win.rs): DXGI Desktop Duplication -> GPU texture -> Media Foundation
+//! encoder on the same D3D11 device. Measured on a 15 W laptop: ~4% slowdown of heavy work at
+//! 1080p60 vs ~26% for OBS (x264 720p30).
+
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub use win::{probe, Recording, Stats, Target};
+
+use serde::Serialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Codec {
+    H264,
+    Hevc,
+    Av1,
+}
+
+impl Codec {
+    /// Bits needed relative to H.264 for the same quality.
+    fn efficiency(self) -> f64 {
+        match self {
+            Codec::H264 => 1.0,
+            Codec::Hevc => 0.7,
+            Codec::Av1 => 0.6,
+        }
+    }
+}
+
+/// One encoder this PC has, and the largest frame it accepted when probed.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Encoder {
+    pub name: String,
+    pub codec: Codec,
+    pub hardware: bool,
+    pub max_width: u32,
+    pub max_height: u32,
+}
+
+impl Encoder {
+    fn fits(&self, w: u32, h: u32) -> bool {
+        w <= self.max_width && h <= self.max_height
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Monitor {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+}
+
+/// What this PC can record with.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Caps {
+    /// Probe order: hardware first, then H.264, HEVC, AV1.
+    pub encoders: Vec<Encoder>,
+    pub monitors: Vec<Monitor>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub enum Quality {
+    Low,
+    #[default]
+    Standard,
+    High,
+    Max,
+}
+
+impl Quality {
+    /// Bits per pixel per frame for H.264. Standard 1080p60 = ~8.7 Mbps (YouTube asks ~12 for
+    /// uploads; screen content compresses far better than camera video).
+    fn bits_per_pixel(self) -> f64 {
+        match self {
+            Quality::Low => 0.04,
+            Quality::Standard => 0.07,
+            Quality::High => 0.10,
+            Quality::Max => 0.15,
+        }
+    }
+}
+
+/// What the user asked for. Everything optional is "auto".
+#[derive(Clone, Debug, Default)]
+pub struct Request {
+    /// The area being recorded, in physical pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Refresh rate of the monitor it's on (0 = unknown): no point recording faster.
+    pub refresh_hz: u32,
+    pub fps: Option<u32>,
+    pub quality: Quality,
+    pub codec: Option<Codec>,
+    /// Record at most this tall (e.g. 1080 on a 4K screen), aspect kept.
+    pub max_height: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Plan {
+    pub encoder: Encoder,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate: u32,
+}
+
+/// Software encoding runs on the CPU the user is working on: keep it to 1080p (1440p at Max).
+const SOFTWARE_MAX_HEIGHT: u32 = 1080;
+const SOFTWARE_MAX_HEIGHT_AT_MAX: u32 = 1440;
+const MIN_BITRATE: f64 = 1_000_000.0;
+const MAX_BITRATE: f64 = 200_000_000.0;
+
+/// Scale (w, h) down to fit (max_w, max_h), aspect kept, even numbers (encoders need them).
+fn fit(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let k = (max_w as f64 / w as f64).min(max_h as f64 / h as f64).min(1.0);
+    let even = |v: f64| ((v.floor() as u32) & !1).max(2);
+    (even(w as f64 * k), even(h as f64 * k))
+}
+
+pub fn plan(caps: &Caps, req: &Request) -> Result<Plan, String> {
+    if req.width < 2 || req.height < 2 {
+        return Err("The area is too small to record".into());
+    }
+    let (mut w, mut h) = fit(req.width, req.height, u32::MAX, req.max_height.unwrap_or(u32::MAX));
+    let candidates = |hardware: bool| caps.encoders.iter().filter(move |e| e.hardware == hardware && req.codec.is_none_or(|c| e.codec == c));
+    // One that takes the full size, else the one allowing the biggest frame (scaled to fit).
+    let pick = |hardware| candidates(hardware).find(|e| e.fits(w, h)).or_else(|| candidates(hardware).max_by_key(|e| e.max_width as u64 * e.max_height as u64));
+    // Any GPU encoder beats the CPU one, even scaled: the CPU one accepts 8K but would be
+    // capped to 1080p30 below, and it slows down the work being recorded.
+    let encoder = pick(true)
+        .or_else(|| pick(false))
+        .ok_or_else(|| match req.codec {
+            Some(c) => format!("This PC has no {c:?} encoder"),
+            None => "This PC has no video encoder".to_string(),
+        })?;
+    (w, h) = fit(w, h, encoder.max_width, encoder.max_height);
+    if !encoder.hardware {
+        let cap = if req.quality == Quality::Max { SOFTWARE_MAX_HEIGHT_AT_MAX } else { SOFTWARE_MAX_HEIGHT };
+        (w, h) = fit(w, h, u32::MAX, cap);
+    }
+    let fps = req.fps.unwrap_or(if encoder.hardware { 60 } else { 30 }).clamp(1, 240);
+    let fps = if req.refresh_hz > 0 { fps.min(req.refresh_hz) } else { fps };
+    let bits = w as f64 * h as f64 * fps as f64 * req.quality.bits_per_pixel() * encoder.codec.efficiency();
+    Ok(Plan { encoder: encoder.clone(), width: w, height: h, fps, bitrate: bits.clamp(MIN_BITRATE, MAX_BITRATE) as u32 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enc(codec: Codec, hardware: bool, max: (u32, u32)) -> Encoder {
+        Encoder { name: format!("{codec:?}"), codec, hardware, max_width: max.0, max_height: max.1 }
+    }
+    fn req(w: u32, h: u32) -> Request {
+        Request { width: w, height: h, refresh_hz: 60, ..Default::default() }
+    }
+    /// The owner's laptop as probed (Intel UHD 620): Quick Sync H.264 4096x2304, HEVC 4K, and
+    /// Windows' CPU encoders (its H.264 accepts 8K).
+    fn intel_laptop() -> Caps {
+        Caps {
+            encoders: vec![
+                enc(Codec::H264, true, (4096, 2304)),
+                enc(Codec::Hevc, true, (3840, 2160)),
+                enc(Codec::H264, false, (8192, 4320)),
+                enc(Codec::Hevc, false, (4096, 2304)),
+            ],
+            monitors: vec![],
+        }
+    }
+
+    #[test]
+    fn a_1080p_screen_records_native_h264_at_60() {
+        let p = plan(&intel_laptop(), &req(1920, 1080)).unwrap();
+        assert_eq!((p.encoder.codec, p.encoder.hardware, p.width, p.height, p.fps), (Codec::H264, true, 1920, 1080, 60));
+        assert_eq!(p.bitrate, 8_709_120, "Standard 1080p60");
+    }
+
+    #[test]
+    fn eight_k_uses_the_codec_that_takes_it() {
+        let caps = Caps {
+            encoders: vec![enc(Codec::H264, true, (4096, 4096)), enc(Codec::Hevc, true, (8192, 8192)), enc(Codec::Av1, true, (8192, 8192))],
+            monitors: vec![],
+        };
+        let p = plan(&caps, &req(7680, 4320)).unwrap();
+        assert_eq!((p.encoder.codec, p.width, p.height), (Codec::Hevc, 7680, 4320), "native 8K, not scaled");
+        assert!(p.bitrate <= 200_000_000);
+    }
+
+    #[test]
+    fn too_big_for_every_encoder_is_scaled_to_the_largest() {
+        let p = plan(&intel_laptop(), &req(7680, 4320)).unwrap();
+        assert_eq!((p.width, p.height), (4096, 2304), "16:9 kept");
+        assert!(p.encoder.hardware);
+    }
+
+    #[test]
+    fn no_gpu_encoder_falls_back_to_the_cpu_lightly() {
+        let caps = Caps { encoders: vec![enc(Codec::H264, false, (4096, 2304))], monitors: vec![] };
+        let p = plan(&caps, &req(3840, 2160)).unwrap();
+        assert_eq!((p.encoder.hardware, p.width, p.height, p.fps), (false, 1920, 1080, 30));
+        let max = plan(&caps, &Request { quality: Quality::Max, ..req(3840, 2160) }).unwrap();
+        assert_eq!(max.height, 1440);
+    }
+
+    #[test]
+    fn user_choices_are_kept_within_what_the_pc_allows() {
+        let caps = intel_laptop();
+        let p = plan(&caps, &Request { fps: Some(144), max_height: Some(720), codec: Some(Codec::Hevc), ..req(1920, 1080) }).unwrap();
+        assert_eq!((p.encoder.codec, p.width, p.height, p.fps), (Codec::Hevc, 1280, 720, 60), "fps capped at the 60 Hz screen");
+        assert_eq!(plan(&caps, &Request { codec: Some(Codec::Av1), ..req(1920, 1080) }).unwrap_err(), "This PC has no Av1 encoder");
+    }
+
+    #[test]
+    fn odd_areas_become_even_and_tiny_ones_are_refused() {
+        let p = plan(&intel_laptop(), &req(1001, 777)).unwrap();
+        assert_eq!((p.width, p.height), (1000, 776));
+        assert!(plan(&intel_laptop(), &req(1, 500)).is_err());
+        assert!(plan(&Caps::default(), &req(800, 600)).is_err(), "no encoders at all");
+    }
+
+    #[test]
+    fn bitrate_follows_quality_and_codec() {
+        let caps = intel_laptop();
+        let b = |q, c| plan(&caps, &Request { quality: q, codec: Some(c), ..req(1920, 1080) }).unwrap().bitrate;
+        assert!(b(Quality::Low, Codec::H264) < b(Quality::Standard, Codec::H264));
+        assert!(b(Quality::High, Codec::H264) < b(Quality::Max, Codec::H264));
+        assert!(b(Quality::High, Codec::Hevc) < b(Quality::High, Codec::H264), "HEVC needs fewer bits");
+    }
+}

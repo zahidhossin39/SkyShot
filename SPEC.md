@@ -415,3 +415,13 @@ Still to solve (in the build steps):
 - Media Foundation doesn't report the hardware encoder's name through the MFT attributes; the GPU video engine load is the proof it runs on Quick Sync.
 
 **Verdict:** the target is met on the owner's laptop. 1080p60 with still frames skipped slows heavy work ~4% vs ~26% for OBS at 720p30, at much higher quality. Next: step 2, the real video engine (area/window, cursor, frame pacing, encoder fallback) built on this pipeline.
+
+### Step 2: adaptive video engine (2026-12-06)
+
+Code: `src-tauri/src/recorder/` (`mod.rs` pure planning + tests, `win.rs` Windows engine); `examples/rec_engine.rs` drives it (`rec_engine probe`, `rec_engine <secs> <out> key=value...`).
+
+- **Probe** (`probe()`): every H.264 / HEVC / AV1 encoder Media Foundation lists, hardware (NVIDIA / AMD / Intel) then CPU, and the largest frame each accepts (tries 8K down to 1080p). Monitors with physical size and refresh rate. This laptop: Quick Sync H.264 4096x2304, Intel HEVC 3840x2160, CPU H.264 8192x4320, CPU HEVC 4096x2304; 1920x1080 @ 60 Hz.
+- **Plan** (`plan()`): native size whenever an encoder takes it (up to 8K, picking the codec that can); a GPU encoder always beats the CPU one, even scaled (the CPU one takes 8K but would slow the user's work). No GPU encoder: CPU at <=1080p30 (1440p at Max quality). FPS: 60 on GPU, 30 on CPU, never above the monitor's refresh. Bitrate = pixels x fps x quality (Low/Standard/High/Max = 0.04/0.07/0.10/0.15 bits per pixel) x codec efficiency (HEVC 0.7, AV1 0.6), 1-200 Mbps. User picks (fps, quality, codec, max height) are kept within what the PC allows; step 5's Settings choices come from the probe.
+- **Recording**: monitor found by desktop position; area cropped on the GPU (`CopySubresourceRegion`); pause leaves the paused time out; constant or variable frame rate; Windows taking the screen away (UAC, lock, mode change) is recovered by re-duplicating while the last frame repeats; exact per-frame timestamps (60/1, no drift). An area outside the screen is refused, not clamped.
+- Verified on this laptop with ffprobe: full screen, odd area (1001x777 -> 1000x776, pixel-identical to a crop of the full frame), VFR, pause (6 s with 2 s paused -> 4.05 s), HEVC, scaled 720p, CPU-only fallback (1080p30), AV1 refused with a clear error.
+- Not yet tested: access-lost recovery (needs a UAC prompt or lock screen mid-recording), multiple monitors, non-Intel GPUs.

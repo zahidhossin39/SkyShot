@@ -6,6 +6,8 @@ mod hotkeys;
 mod ocr;
 mod os;
 mod output;
+// pub: examples/rec_engine.rs drives it until the UI does (experiment).
+pub mod recorder;
 #[cfg(target_os = "linux")]
 mod portal_keys;
 mod screens;
