@@ -478,14 +478,14 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub use other::*;
 
-/// macOS and Linux: not yet (SPEC: Windows first).
-#[cfg(not(windows))]
+/// macOS: not yet.
+#[cfg(not(any(windows, target_os = "linux")))]
 mod other {
     use super::*;
-    const NOT_YET: &str = "Screen recording is Windows-only for now";
+    const NOT_YET: &str = "Screen recording isn't on macOS yet";
     pub fn active() -> bool {
         false
     }
@@ -493,7 +493,7 @@ mod other {
         let s = app.state::<AppState>().settings.lock().unwrap().clone();
         RecordCaps { supported: false, encoder: String::new(), hardware: false, max: (0, 0), screen: (0, 0, 0), heights: vec![], fps: vec![], plan: None, dir: settings::rec_dir(app, &s).display().to_string() }
     }
-    pub fn start(_: &AppHandle, _: usize, _: (u32, u32, u32, u32), _: bool) -> Result<(), String> {
+    pub fn start(_: &AppHandle, _: usize, _: (u32, u32, u32, u32), _: (u32, u32), _: bool) -> Result<(), String> {
         Err(NOT_YET.into())
     }
     pub fn toggle_pause(_: &AppHandle) {}
