@@ -379,8 +379,8 @@ type RecordCaps = {
   dir: string;
 };
 
-/** Recording is Windows-only for now: elsewhere the row, key and page say so or hide. */
-const CAN_RECORD = WINDOWS;
+/** Recording: Windows and Linux. On macOS the row, key and page say so or hide. */
+const CAN_RECORD = /Windows|Linux/.test(navigator.userAgent);
 $("record-row").hidden = !CAN_RECORD;
 $("record-key").hidden = !CAN_RECORD;
 $("rec-dir-row").hidden = !CAN_RECORD;

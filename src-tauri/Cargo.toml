@@ -112,6 +112,9 @@ x11rb = "0.13"
 zbus = "5"
 rten = "0.28"
 arboard = { version = "3.7.0", features = ["wayland-data-control"] }
+# Recording: GStreamer (WebKitGTK already depends on it, so its core is on every machine that
+# runs Sky Shot). Built against Ubuntu 22.04's 1.20; newer elements are probed at runtime.
+gstreamer = "0.25"
 
 
 # Optimize dependencies even in dev builds: screen capture and image conversion are

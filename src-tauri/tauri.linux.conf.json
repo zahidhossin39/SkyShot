@@ -2,18 +2,53 @@
   "productName": "skyshot",
   "mainBinaryName": "skyshot",
   "bundle": {
-    "targets": ["appimage", "deb", "rpm"],
-    "resources": { "ocr-models/": "ocr-models/" },
+    "targets": [
+      "appimage",
+      "deb",
+      "rpm"
+    ],
+    "resources": {
+      "ocr-models/": "ocr-models/"
+    },
     "linux": {
       "deb": {
-        "conflicts": ["shutter-app", "sky-shot"],
-        "replaces": ["shutter-app", "sky-shot"],
-        "desktopTemplate": "linux/skyshot.desktop"
+        "conflicts": [
+          "shutter-app",
+          "sky-shot"
+        ],
+        "replaces": [
+          "shutter-app",
+          "sky-shot"
+        ],
+        "desktopTemplate": "linux/skyshot.desktop",
+        "depends": [
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-plugins-bad"
+        ],
+        "recommends": [
+          "gstreamer1.0-pipewire",
+          "gstreamer1.0-libav",
+          "gstreamer1.0-vaapi",
+          "gstreamer1.0-plugins-ugly"
+        ]
       },
       "rpm": {
-        "conflicts": ["shutter-app", "sky-shot"],
-        "obsoletes": ["shutter-app", "sky-shot"],
-        "desktopTemplate": "linux/skyshot.desktop"
+        "conflicts": [
+          "shutter-app",
+          "sky-shot"
+        ],
+        "obsoletes": [
+          "shutter-app",
+          "sky-shot"
+        ],
+        "desktopTemplate": "linux/skyshot.desktop",
+        "recommends": [
+          "gstreamer1-plugins-good",
+          "gstreamer1-plugins-bad-free",
+          "pipewire-gstreamer",
+          "gstreamer1-plugin-openh264",
+          "gstreamer1-plugin-libav"
+        ]
       }
     }
   }

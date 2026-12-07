@@ -851,8 +851,8 @@ async function scrollCapture() {
   await invoke("scroll_capture", { x: sel.x, y: sel.y, w: sel.w, h: sel.h }).catch(failed("scroll_capture"));
 }
 
-/** Screen recording is Windows-only for now (SPEC: Windows first). */
-const CAN_RECORD = navigator.userAgent.includes("Windows");
+/** Screen recording: Windows and Linux (not macOS yet). */
+const CAN_RECORD = /Windows|Linux/.test(navigator.userAgent);
 
 /** Record rea as a video (Record button, record mode). A selection that is exactly a window
  * (the user clicked it) records that window itself, so it stays in the video even when covered. */

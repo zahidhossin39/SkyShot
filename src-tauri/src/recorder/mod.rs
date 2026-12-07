@@ -17,7 +17,13 @@ mod wasapi;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
-pub use win::{monitors_now, part_path, probe, recover, window_size, Options, Recording, Source, Stats, Target};
+pub use win::{monitors_now, probe, recover, window_size, Recording, Source, Target};
+#[cfg(any(target_os = "linux", test))]
+pub mod gst_plan;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::{probe, recover, Recording, Source, Target};
 
 use serde::Serialize;
 
@@ -166,6 +172,36 @@ pub fn plan(caps: &Caps, req: &Request) -> Result<Plan, String> {
     let fps = if req.refresh_hz > 0 { fps.min(req.refresh_hz) } else { fps };
     let bits = w as f64 * h as f64 * fps as f64 * req.quality.bits_per_pixel() * encoder.codec.efficiency();
     Ok(Plan { encoder: encoder.clone(), width: w, height: h, fps, bitrate: bits.clamp(MIN_BITRATE, MAX_BITRATE) as u32 })
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    /// Write nothing while the picture doesn't change (variable frame rate, lightest);
+    /// otherwise repeat the last frame (constant frame rate, what editors like).
+    pub skip_still: bool,
+    pub mic: bool,
+    /// What plays through the speakers.
+    pub system_audio: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Stats {
+    pub fresh: u64,
+    pub repeated: u64,
+    pub seconds: f64,
+    /// Times Windows took the screen away (UAC prompt, lock screen, mode change) and we got it back.
+    pub recovered: u32,
+}
+
+/// Where a recording to `path` is written while it runs: `name.part.mp4` next to it.
+pub fn part_path(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_extension("part.mp4")
+}
+
+/// The recording's final file for a leftover `name.part.mp4`.
+pub(crate) fn final_path(part: &std::path::Path) -> std::path::PathBuf {
+    let name = part.file_name().unwrap_or_default().to_string_lossy();
+    part.with_file_name(name.strip_suffix(".part.mp4").map_or_else(|| format!("{name}.mp4"), |s| format!("{s}.mp4")))
 }
 
 /// The three pointer formats Windows hands out (DXGI_OUTDUPL_POINTER_SHAPE_TYPE_*).

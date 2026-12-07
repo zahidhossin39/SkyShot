@@ -4,7 +4,7 @@
 use super::gpu_cursor::CursorPass;
 use super::mix::{Block, Mixer, RATE, to_pcm16};
 use super::wasapi::Source as AudioSource;
-use super::{Caps, Codec, Encoder, Monitor, Plan};
+use super::{final_path, part_path, Caps, Codec, Encoder, Monitor, Options, Plan, Stats};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -182,7 +182,7 @@ pub fn probe() -> Result<Caps, String> {
 
 // ------------------------------------------------------------------------------- recording
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Source {
     /// The monitor whose top-left is at `origin` (physical desktop px), optionally an area
     /// inside it (monitor px). Found by position, so it can't mix up monitor numbering.
@@ -191,20 +191,11 @@ pub enum Source {
     Window(isize),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Target {
     pub source: Source,
     /// Draw the mouse pointer.
     pub cursor: bool,
-}
-
-#[derive(Debug, Default)]
-pub struct Stats {
-    pub fresh: u64,
-    pub repeated: u64,
-    pub seconds: f64,
-    /// Times Windows took the screen away (UAC prompt, lock screen, mode change) and we got it back.
-    pub recovered: u32,
 }
 
 fn capture_item(hwnd: isize) -> R<GraphicsCaptureItem> {
@@ -223,16 +214,6 @@ pub struct Recording {
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<Result<Stats, String>>>,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Options {
-    /// Write nothing while the picture doesn't change (variable frame rate, lightest);
-    /// otherwise repeat the last frame (constant frame rate, what editors like).
-    pub skip_still: bool,
-    pub mic: bool,
-    /// What plays through the speakers.
-    pub system_audio: bool,
 }
 
 impl Recording {
@@ -254,6 +235,11 @@ impl Recording {
 
     pub fn set_paused(&self, paused: bool) {
         self.paused.store(paused, Ordering::SeqCst);
+    }
+
+    /// The recording thread ended by itself (an error it couldn't recover from).
+    pub fn ended(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| t.is_finished())
     }
 
     pub fn stop(mut self) -> Result<Stats, String> {
@@ -657,17 +643,6 @@ fn finalize(writer: &IMFSinkWriter, mut stats: Stats, start: Instant, result: Re
     stats.seconds = start.elapsed().as_secs_f64();
     let fin = unsafe { writer.Finalize() }.map_err(err);
     result.and(fin).map(|_| stats)
-}
-
-/// Where a recording to `path` is written while it runs: `name.part.mp4` next to it.
-pub fn part_path(path: &std::path::Path) -> std::path::PathBuf {
-    path.with_extension("part.mp4")
-}
-
-/// The recording's final file for a leftover `name.part.mp4`.
-fn final_path(part: &std::path::Path) -> std::path::PathBuf {
-    let name = part.file_name().unwrap_or_default().to_string_lossy();
-    part.with_file_name(name.strip_suffix(".part.mp4").map_or_else(|| format!("{name}.mp4"), |s| format!("{s}.mp4")))
 }
 
 /// Turns the fragmented part file into a normal MP4 at `path` (no re-encoding) and deletes

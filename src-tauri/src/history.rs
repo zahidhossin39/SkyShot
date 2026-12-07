@@ -132,7 +132,7 @@ pub fn add(app: &AppHandle, rgba: &[u8], width: u32, height: u32, png: &[u8]) ->
 }
 
 /// Add a finished recording. `thumb` is the recorded area as it looked at the end.
-#[cfg_attr(not(windows), allow(dead_code))] // recording is Windows-only for now
+#[cfg_attr(target_os = "macos", allow(dead_code))] // no recording on macOS yet
 pub fn add_video(app: &AppHandle, path: &std::path::Path, seconds: f64, (width, height): (u32, u32), thumb: Option<&image::RgbaImage>) -> Result<(), String> {
     let now = chrono::Local::now();
     let id = next_id(now);

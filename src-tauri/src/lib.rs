@@ -10,6 +10,8 @@ mod record;
 // pub: examples/rec_engine.rs drives the engine on its own (measurements, tests).
 pub mod recorder;
 #[cfg(target_os = "linux")]
+mod portal;
+#[cfg(target_os = "linux")]
 mod portal_keys;
 mod screens;
 mod scroll;
@@ -557,7 +559,7 @@ async fn history_copy(app: AppHandle, window: WebviewWindow, id: String) -> Resu
     require_window(&window, &[WindowRole::Settings])?;
     if let Some(video) = history::video_path(&app, &id)? {
         // Copied as a file, like a finished recording: paste into Explorer, a chat, an upload page.
-        return arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[&video])).map_err(|e| e.to_string());
+        return output::copy_files(&[&video]);
     }
     let img = image::open(history::image_path(&app, &id)?).map_err(|e| e.to_string())?.to_rgba8();
     output::copy_image(img.as_raw(), img.width(), img.height())
@@ -609,11 +611,13 @@ fn scroll_stop(window: WebviewWindow) -> Result<(), String> {
 fn record_start(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32, h: u32, clicked_window: bool) -> Result<(), String> {
     require_window(&window, &[WindowRole::Overlay])?;
     let idx: usize = window.label().trim_start_matches("overlay-").parse().map_err(|_| "not an overlay")?;
+    // The picture the selection was drawn on (Wayland's portal stream may be another size).
+    let frame = app.state::<AppState>().frames.lock().unwrap().get(window.label()).map_or((w, h), |f| (f.width, f.height));
     capture::close(&app);
     std::thread::spawn(move || {
         // Let the overlay disappear first, or its fade-out is in the first frames.
         std::thread::sleep(std::time::Duration::from_millis(250));
-        if let Err(e) = record::start(&app, idx, (x, y, w, h), clicked_window) {
+        if let Err(e) = record::start(&app, idx, (x, y, w, h), frame, clicked_window) {
             crate::log!("[record] couldn't start: {e}");
             toast::error(&app, "Couldn't start recording", &e);
         }

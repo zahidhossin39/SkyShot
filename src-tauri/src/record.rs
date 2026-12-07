@@ -30,14 +30,14 @@ pub struct RecordCaps {
     pub dir: String,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use imp::*;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod imp {
     use super::*;
     use crate::toast;
-    use crate::recorder::{self, Caps, Options, Recording, Request, Source, Target};
+    use crate::recorder::{self, Caps, Monitor, Options, Recording, Request, Source, Target};
     use std::path::PathBuf;
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
@@ -119,7 +119,7 @@ mod imp {
 
     /// Encoders are probed once (it loads every encoder, ~0.5 s) and kept; monitors are read
     /// fresh each time, since docking or a resolution change alters them.
-    fn caps() -> Result<Caps, String> {
+    fn caps(app: &AppHandle) -> Result<Caps, String> {
         let cached = match CAPS.get() {
             Some(c) => c,
             None => {
@@ -127,7 +127,19 @@ mod imp {
                 CAPS.get_or_init(|| c)
             }
         };
-        Ok(Caps { monitors: recorder::monitors_now(), ..cached.clone() })
+        Ok(Caps { monitors: monitors(app), ..cached.clone() })
+    }
+
+    #[cfg(windows)]
+    fn monitors(_: &AppHandle) -> Vec<Monitor> {
+        recorder::monitors_now()
+    }
+
+    /// From GDK (X11 and Wayland alike). shortcut: refresh rate assumed 60 Hz (GDK through
+    /// Tauri doesn't say); read it from RandR / wl_output if 120 Hz screens record at 60.
+    #[cfg(target_os = "linux")]
+    fn monitors(app: &AppHandle) -> Vec<Monitor> {
+        crate::screens::layout(app).unwrap_or_default().iter().map(|s| Monitor { x: s.x, y: s.y, width: s.w, height: s.h, refresh_hz: 60 }).collect()
     }
 
     fn request(s: &settings::Settings, (w, h): (u32, u32), refresh_hz: u32) -> Request {
@@ -145,7 +157,7 @@ mod imp {
     pub fn capabilities(app: &AppHandle) -> RecordCaps {
         let s = app.state::<AppState>().settings.lock().unwrap().clone();
         let dir = settings::rec_dir(app, &s).display().to_string();
-        let Ok(caps) = caps() else {
+        let Ok(caps) = caps(app) else {
             return RecordCaps { supported: false, encoder: String::new(), hardware: false, max: (0, 0), screen: (0, 0, 0), heights: vec![], fps: vec![], plan: None, dir };
         };
         let screen = caps.monitors.iter().find(|m| (m.x, m.y) == (0, 0)).or(caps.monitors.first()).copied();
@@ -178,6 +190,7 @@ mod imp {
 
     /// The window the user clicked in the capture screen: the top-most one whose rect (clipped
     /// to the monitor, as the overlay showed it) is exactly the selection.
+    #[cfg(windows)]
     fn window_at(origin: (i32, i32), (mw, mh): (u32, u32), area: (u32, u32, u32, u32)) -> Option<isize> {
         let me = std::process::id();
         xcap::Window::all().ok()?.into_iter().find_map(|w| {
@@ -193,24 +206,17 @@ mod imp {
         })
     }
 
-    /// Starts recording `area` (monitor px) of monitor `monitor` (overlay order). `window`: the
-    /// area came from clicking a window, so record that window itself (even if covered later).
-    pub fn start(app: &AppHandle, monitor: usize, area: (u32, u32, u32, u32), window: bool) -> Result<(), String> {
+    /// Starts recording `area` (monitor px) of monitor `monitor` (overlay order), selected on a
+    /// `frame`-sized picture of it. `window`: the area came from clicking a window, so record
+    /// that window itself (even if covered later; Windows only).
+    pub fn start(app: &AppHandle, monitor: usize, area: (u32, u32, u32, u32), frame: (u32, u32), window: bool) -> Result<(), String> {
         let mut slot = ACTIVE.lock().unwrap();
         if slot.is_some() {
             return Err("Already recording".into());
         }
         let s = app.state::<AppState>().settings.lock().unwrap().clone();
-        let caps = caps()?;
-        let m = xcap::Monitor::all().map_err(|e| e.to_string())?.into_iter().nth(monitor).ok_or("That monitor is gone")?;
-        let origin = (m.x().map_err(|e| e.to_string())?, m.y().map_err(|e| e.to_string())?);
-        let mon = caps.monitors.iter().find(|c| (c.x, c.y) == origin).copied().ok_or("Can't record this monitor")?;
-        let hwnd = if window { window_at(origin, (mon.width, mon.height), area) } else { None };
-        let whole = area == (0, 0, mon.width, mon.height);
-        let (source, size) = match hwnd {
-            Some(h) => (Source::Window(h), recorder::window_size(h)?),
-            None => (Source::Screen { origin, area: (!whole).then_some(area) }, (area.2 & !1, area.3 & !1)),
-        };
+        let caps = caps(app)?;
+        let (source, size, mon, corners) = source(app, &caps, &s, monitor, area, frame, window)?;
         let plan = recorder::plan(&caps, &request(&s, size, mon.refresh_hz))?;
         let dir = settings::rec_dir(app, &s);
         std::fs::create_dir_all(&dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
@@ -218,7 +224,7 @@ mod imp {
         let target = Target { source, cursor: s.rec_cursor };
         let mut opts = Options { skip_still: !s.rec_constant_fps, mic: s.rec_mic, system_audio: s.rec_system_audio };
         let mut warning = None;
-        let rec = match Recording::start(target, plan.clone(), opts, &path) {
+        let rec = match Recording::start(target.clone(), plan.clone(), opts, &path) {
             // No mic (none plugged in, or blocked in Windows privacy settings): record without it.
             Err(e) if opts.mic && e.contains("microphone") => {
                 crate::log!("[record] {e}; recording without the mic");
@@ -228,11 +234,14 @@ mod imp {
             }
             r => r?,
         };
-        let kind = match source {
-            Source::Window(_) => "window",
-            Source::Screen { area: None, .. } => "screen",
-            _ => "area",
-        };
+        let kind = if window { "window" } else if area == (0, 0, frame.0, frame.1) { "screen" } else { "area" };
+        #[cfg(target_os = "linux")]
+        if let Some(token) = rec.restore_token().filter(|t| *t != s.rec_portal_token) {
+            let state = app.state::<AppState>();
+            let mut cur = state.settings.lock().unwrap();
+            cur.rec_portal_token = token;
+            let _ = settings::save(app, &cur);
+        }
         crate::log!(
             "[record] {kind} {}x{} -> {}x{} {} fps {:.1} Mbps on {} ({}), mic {} sound {} -> {}",
             size.0,
@@ -254,11 +263,16 @@ mod imp {
         // The Pause hotkey exists only while recording; this also relabels the tray menu.
         crate::hotkeys::register_all(app);
         crate::tray::set_recording(app, Some(false));
-        // Corners only for a dragged area: a whole screen or a window needs no outline.
-        if let Source::Screen { origin, area: Some((x, y, w, h)) } = source {
-            frame(app, Some((origin.0 + x as i32, origin.1 + y as i32, w, h)));
+        if corners.is_some() {
+            self::frame(app, corners);
         }
-        show_bar(app, false);
+        // Linux can't hide our windows from the recording: the card would be in the first
+        // seconds of the video. The tray icon has Pause / Stop, and clicking it shows the card.
+        if cfg!(windows) {
+            show_bar(app, false);
+        } else {
+            show_bar(app, true);
+        }
         let app = app.clone();
         // The timer on the card and the tray tooltip. Ends with this recording (not a next one
         // started quickly).
@@ -267,12 +281,54 @@ mod imp {
             while mine() {
                 std::thread::sleep(Duration::from_millis(500));
                 show_bar(&app, true);
+                // The recording ended by itself (Linux: "Stop sharing"; an error): save it.
+                if ACTIVE.lock().unwrap().as_ref().is_some_and(|a| a.started == started && a.rec.ended()) {
+                    stop(&app);
+                }
             }
         });
         if let Some(a) = ACTIVE.lock().unwrap().as_mut().filter(|a| a.started == started) {
             a.ticker = Some(ticker);
         }
         Ok(())
+    }
+
+    /// What to record, its size (to plan with), its monitor, and where the area's corners go
+    /// on screen (`None`: no outline, for a whole screen, a window, or Wayland).
+    type Picked = (Source, (u32, u32), Monitor, Option<(i32, i32, u32, u32)>);
+
+    #[cfg(windows)]
+    fn source(_: &AppHandle, caps: &Caps, _: &settings::Settings, monitor: usize, area: (u32, u32, u32, u32), _: (u32, u32), window: bool) -> Result<Picked, String> {
+        let m = xcap::Monitor::all().map_err(|e| e.to_string())?.into_iter().nth(monitor).ok_or("That monitor is gone")?;
+        let origin = (m.x().map_err(|e| e.to_string())?, m.y().map_err(|e| e.to_string())?);
+        let mon = caps.monitors.iter().find(|c| (c.x, c.y) == origin).copied().ok_or("Can't record this monitor")?;
+        let hwnd = if window { window_at(origin, (mon.width, mon.height), area) } else { None };
+        let whole = area == (0, 0, mon.width, mon.height);
+        Ok(match hwnd {
+            Some(h) => (Source::Window(h), recorder::window_size(h)?, mon, None),
+            None => {
+                let corners = (!whole).then_some((origin.0 + area.0 as i32, origin.1 + area.1 as i32, area.2, area.3));
+                (Source::Screen { origin, area: (!whole).then_some(area) }, (area.2 & !1, area.3 & !1), mon, corners)
+            }
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn source(app: &AppHandle, caps: &Caps, s: &settings::Settings, monitor: usize, area: (u32, u32, u32, u32), frame: (u32, u32), _: bool) -> Result<Picked, String> {
+        let screen = *crate::screens::layout(app)?.get(monitor).ok_or("That monitor is gone")?;
+        let mon = caps.monitors.iter().find(|c| (c.x, c.y) == (screen.x, screen.y)).copied().ok_or("Can't record this monitor")?;
+        let size = (area.2 & !1, area.3 & !1);
+        if crate::screens::wayland() {
+            // Wayland ignores window positions, so no corners there.
+            let k = if screen.scale > 0.0 { screen.scale } else { 1.0 };
+            let logical = ((screen.x as f64 / k).round() as i32, (screen.y as f64 / k).round() as i32);
+            let token = (!s.rec_portal_token.is_empty()).then(|| s.rec_portal_token.clone());
+            return Ok((Source::Portal { logical, frame, area, restore_token: token }, size, mon, None));
+        }
+        // X11: the overlay showed the monitor at its real pixels.
+        let (x, y) = (screen.x + area.0 as i32, screen.y + area.1 as i32);
+        let whole = area == (0, 0, frame.0, frame.1);
+        Ok((Source::X11 { x, y, w: size.0, h: size.1 }, size, mon, (!whole).then_some((x, y, area.2, area.3))))
     }
 
     fn clock(d: Duration) -> String {
@@ -344,7 +400,7 @@ mod imp {
                 Ok(stats) => {
                     crate::log!("[record] saved {} ({:.1} s, {} new frames, {} repeated, recovered {})", path.display(), stats.seconds, stats.fresh, stats.repeated, stats.recovered);
                     let mb = std::fs::metadata(&path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
-                    let copied = arboard::Clipboard::new().and_then(|mut c| c.set().file_list(&[&path])).is_ok();
+                    let copied = crate::output::copy_files(&[&path]).is_ok();
                     *LAST.lock().unwrap() = Some(path.clone());
                     let body = format!("{} · {mb:.0} MB{} · click to show it", clock(length), if copied { " · copied" } else { "" });
                     let end = end_frame(&app, monitor, area);

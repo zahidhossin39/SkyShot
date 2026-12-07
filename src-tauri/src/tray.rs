@@ -80,7 +80,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 }
 
 /// Hover text; empty = just the app name. The recording timer updates it.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn set_tooltip(app: &AppHandle, text: &str) {
     if let Some(tray) = app.tray_by_id("main") {
         let _ = tray.set_tooltip(Some(if text.is_empty() { "Sky Shot" } else { text }));
@@ -89,7 +89,7 @@ pub fn set_tooltip(app: &AppHandle, text: &str) {
 
 /// Recording state on the tray: `None` = not recording (plain icon), `Some(paused)` = a red
 /// dot (amber when paused) on the icon and a Pause item in the menu.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn set_recording(app: &AppHandle, state: Option<bool>) {
     let Some(tray) = app.tray_by_id("main") else { return };
     let icon = match state {

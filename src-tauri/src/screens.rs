@@ -88,7 +88,7 @@ pub fn wayland() -> bool {
 
 /// Monitor layout from Tauri (GDK), which knows it on X11 and Wayland alike.
 #[cfg(target_os = "linux")]
-fn monitors(app: &AppHandle) -> Result<Vec<Screen>, String> {
+pub fn layout(app: &AppHandle) -> Result<Vec<Screen>, String> {
     let list = app.available_monitors().map_err(|e| e.to_string())?;
     if list.is_empty() {
         return Err("no monitors found".into());
@@ -110,12 +110,12 @@ fn monitors(app: &AppHandle) -> Result<Vec<Screen>, String> {
 
 #[cfg(target_os = "linux")]
 pub fn count(app: &AppHandle) -> usize {
-    monitors(app).map(|m| m.len()).unwrap_or(1)
+    layout(app).map(|m| m.len()).unwrap_or(1)
 }
 
 #[cfg(target_os = "linux")]
 pub fn capture_all(app: &AppHandle) -> Result<Vec<(Screen, RgbaImage)>, String> {
-    let screens = monitors(app)?;
+    let screens = layout(app)?;
     if wayland() {
         let desktop = portal_screenshot()?;
         return Ok(screens.iter().map(|s| (*s, crop_desktop(&desktop, &screens, s))).collect());
@@ -129,7 +129,7 @@ pub fn grabber(app: &AppHandle, idx: usize) -> Result<(Screen, impl Fn() -> Resu
     if wayland() {
         return Err("Scrolling capture isn't available on Wayland: apps can't scroll other windows there.".into());
     }
-    let s = *monitors(app)?.get(idx).ok_or("monitor gone")?;
+    let s = *layout(app)?.get(idx).ok_or("monitor gone")?;
     let x = X11::connect()?;
     Ok((s, move || x.grab(&s)))
 }

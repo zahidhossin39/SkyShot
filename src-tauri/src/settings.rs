@@ -39,6 +39,9 @@ pub struct Settings {
     /// Repeat the last frame while nothing changes, so editors (Premiere, Resolve) stay in
     /// sync. Off = lighter and smaller files, fine for players and YouTube.
     pub rec_constant_fps: bool,
+    /// Linux/Wayland: the desktop's token for the screen it let us record, so its "share your
+    /// screen" dialog shows only the first time.
+    pub rec_portal_token: String,
 }
 
 /// Record hotkey: Ctrl+Alt+R (Option+R on a Mac). Not Ctrl+Shift+R (browsers' hard reload,
@@ -110,6 +113,7 @@ impl Default for Settings {
             rec_system_audio: true,
             rec_cursor: true,
             rec_constant_fps: true,
+            rec_portal_token: String::new(),
         }
     }
 }

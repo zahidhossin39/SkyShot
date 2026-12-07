@@ -97,7 +97,7 @@ pub fn show(app: &AppHandle, toast: Toast) {
 }
 
 /// Updates the card only if it's showing (the page drops it if the card is on its way out).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn update(app: &AppHandle, toast: Toast) {
     if let Some(win) = window(app).filter(|w| w.is_visible().unwrap_or(false)) {
         let _ = win.emit_to(LABEL, "toast", Toast { refresh: true, ..toast });

@@ -29,6 +29,11 @@ fn with_clipboard<T>(mut f: impl FnMut(&mut arboard::Clipboard) -> Result<T, arb
     f(&mut cb).map_err(|e| format!("Clipboard error: {e}"))
 }
 
+/// Copies files (a recording): paste into a file manager, a chat, an upload page.
+pub fn copy_files(paths: &[&std::path::Path]) -> Result<(), String> {
+    with_clipboard(|c| c.set().file_list(paths))
+}
+
 pub fn copy_image(rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
     with_clipboard(|c| {
         c.set_image(arboard::ImageData {
