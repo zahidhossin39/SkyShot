@@ -199,6 +199,7 @@ pub fn part_path(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// The recording's final file for a leftover `name.part.mp4`.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn final_path(part: &std::path::Path) -> std::path::PathBuf {
     let name = part.file_name().unwrap_or_default().to_string_lossy();
     part.with_file_name(name.strip_suffix(".part.mp4").map_or_else(|| format!("{name}.mp4"), |s| format!("{s}.mp4")))
