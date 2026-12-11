@@ -6,6 +6,9 @@
   <p><strong>Fast, private, cross-platform screenshot capture, redaction, and offline OCR.</strong><br /><sub>Formerly Shutter — built with Tauri 2, Rust, and TypeScript.</sub></p>
 
   <p>
+    <a href="https://zaidhossain.com/skyshot/">
+      <img src="https://img.shields.io/badge/website-zaidhossain.com%2Fskyshot-00677f?style=flat-square" alt="Website" />
+    </a>
     <a href="https://github.com/zahidhossin39/SkyShot/releases/latest">
       <img src="https://img.shields.io/github/v/release/zahidhossin39/SkyShot?style=flat-square&color=00677f" alt="Latest Release" />
     </a>
@@ -20,6 +23,7 @@
   </p>
 
   <p>
+    <a href="https://zaidhossain.com/skyshot/">Website</a> ·
     <a href="#install">Install</a> ·
     <a href="#features">Features</a> ·
     <a href="#preview">Preview</a> ·
