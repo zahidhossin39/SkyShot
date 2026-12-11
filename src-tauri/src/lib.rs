@@ -930,9 +930,7 @@ fn set_autostart(app: AppHandle, window: WebviewWindow, enabled: bool) -> Result
     require_window(&window, &[WindowRole::Settings])?;
     let al = app.autolaunch();
     if enabled {
-        al.enable().map_err(|e| e.to_string())?;
-        #[cfg(target_os = "linux")]
-        fix_linux_autostart(&app)?;
+        enable_autostart(&app)?;
     } else {
         al.disable().map_err(|e| e.to_string())?;
         #[cfg(target_os = "linux")]
@@ -965,6 +963,46 @@ fn is_stray_autostart_exe(exe: &std::path::Path, has_appimage_env: bool) -> bool
     }
 }
 
+/// Turn on "start when you sign in" for this exe, then fix what the plugin writes wrong.
+fn enable_autostart(app: &AppHandle) -> Result<(), String> {
+    app.autolaunch().enable().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    quote_windows_autostart(app)?;
+    #[cfg(target_os = "linux")]
+    fix_linux_autostart(app)?;
+    Ok(())
+}
+
+/// The Run key value: the exe path in quotes, then the flag. The plugin writes the path bare
+/// (`C:\Users\Jane Doe\AppData\Local\Sky Shot\screenshot-app.exe --autostart`); that entry never
+/// started at sign-in, while the quoted entries beside it did.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn windows_run_value(exe: &str) -> String {
+    format!("\"{exe}\" {AUTOSTART_ARG}")
+}
+
+#[cfg(windows)]
+fn quote_windows_autostart(app: &AppHandle) -> Result<(), String> {
+    use windows::{
+        core::HSTRING,
+        Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ},
+    };
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let value = windows_run_value(&exe.display().to_string());
+    let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+    let r = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(r"Software\Microsoft\Windows\CurrentVersion\Run"),
+            &HSTRING::from(app.package_info().name.as_str()),
+            REG_SZ.0,
+            Some(wide.as_ptr().cast()),
+            (wide.len() * 2) as u32,
+        )
+    };
+    r.ok().map_err(|e| format!("quote Run entry: {e}"))
+}
+
 /// Argument the sign-in launch carries (Run key on Windows, LaunchAgent on macOS, .desktop on Linux).
 const AUTOSTART_ARG: &str = "--autostart";
 
@@ -979,7 +1017,7 @@ fn enable_autostart_by_default(app: &AppHandle) {
     if is_stray_autostart_exe(&exe, std::env::var_os("APPIMAGE").is_some()) {
         return;
     }
-    if let Err(e) = app.autolaunch().enable() {
+    if let Err(e) = enable_autostart(app) {
         crate::log!("[autostart] default enable failed: {e}");
     }
 }
@@ -999,15 +1037,10 @@ fn refresh_autostart(app: &AppHandle) {
     #[cfg(not(target_os = "linux"))]
     let should_refresh = al.is_enabled().unwrap_or(false);
 
-    if should_refresh {
-        if let Err(e) = al.enable() {
-            crate::log!("[autostart] refresh failed: {e}");
-        } else {
-            #[cfg(target_os = "linux")]
-            if let Err(e) = fix_linux_autostart(app) {
-                crate::log!("[autostart] Linux desktop fixup failed: {e}");
-            }
-        }
+    if should_refresh
+        && let Err(e) = enable_autostart(app)
+    {
+        crate::log!("[autostart] refresh failed: {e}");
     }
 }
 
@@ -1385,6 +1418,14 @@ mod autostart_tests {
         let out = patch_linux_autostart_desktop(sample, "/opt/SkyShot.AppImage", false);
         assert!(out.contains("Exec=/opt/SkyShot.AppImage --autostart\n"));
         assert!(!out.contains("APPIMAGE_EXTRACT_AND_RUN"));
+    }
+
+    #[test]
+    fn windows_run_value_quotes_a_path_with_spaces() {
+        assert_eq!(
+            windows_run_value(r"C:\Users\Jane Doe\AppData\Local\Sky Shot\screenshot-app.exe"),
+            r#""C:\Users\Jane Doe\AppData\Local\Sky Shot\screenshot-app.exe" --autostart"#
+        );
     }
 
     #[test]
