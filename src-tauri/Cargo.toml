@@ -1,6 +1,6 @@
 [package]
 name = "screenshot-app"
-version = "1.5.0"
+version = "1.5.1"
 description = "Screenshot tool with blur/redact and OCR"
 authors = ["Zaid Hossain <ZaidHossain.Com>", "Masum Khan <TheMasum.Com>"]
 license = "MIT"
