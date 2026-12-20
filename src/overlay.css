@@ -508,6 +508,7 @@ button.chip {
 /* Pen sliders (shown while drawing or with a stroke picked): a small panel attached to the
    toolbar by the Draw button, so the toolbar itself doesn't grow (it's ~950 px already). */
 .pen-opts,
+.arrow-opts,
 .color-pop {
   position: absolute;
   bottom: calc(100% + 6px);
@@ -523,9 +524,52 @@ button.chip {
 }
 
 .pen-opts.below,
+.arrow-opts.below,
 .color-pop.below {
   bottom: auto;
   top: calc(100% + 6px);
+}
+
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.seg button {
+  height: 24px !important;
+  min-width: 0 !important;
+  padding: 0 9px !important;
+  border-radius: 6px !important;
+  font-size: 12px !important;
+  font-weight: 500;
+  color: var(--bar-muted);
+  background: transparent;
+}
+
+.seg button[aria-pressed="true"] {
+  background: var(--accent) !important;
+  color: #00363e !important;
+}
+
+.pill-toggle {
+  height: 26px !important;
+  min-width: 0 !important;
+  padding: 0 10px !important;
+  border-radius: 999px !important;
+  font-size: 12px !important;
+  font-weight: 600;
+  color: var(--bar-muted);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.pill-toggle[aria-pressed="true"] {
+  background: var(--accent) !important;
+  color: #00363e !important;
+  border-color: transparent;
 }
 
 .pen-opts label {

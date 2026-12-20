@@ -1,7 +1,22 @@
 // Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { avgLuma, clearDarkCache, DARK_LUMA, isTiny, markRect, moved, noteAt, noteBox, type Note } from "./annotate.ts";
+import {
+  arrowBendTo,
+  arrowElbowPoints,
+  arrowHandleAt,
+  arrowMidpoint,
+  avgLuma,
+  clearDarkCache,
+  DARK_LUMA,
+  isTiny,
+  markRect,
+  moved,
+  noteAt,
+  noteBox,
+  type ArrowNote,
+  type Note,
+} from "./annotate.ts";
 
 // Text width = 10px per character, enough to test text boxes without a real canvas.
 const c = { font: "", measureText: (t: string) => ({ width: t.length * 10 }) } as unknown as CanvasRenderingContext2D;
@@ -73,4 +88,62 @@ test("single-axis highlighter drags expand to a usable band without breaking acc
 
   const click = markRect({ x: 100, y: 100 }, { x: 102, y: 100 }, bounds, 1);
   assert.equal(isTiny({ kind: "mark", color: red, r: click }, 1), true);
+});
+
+test("curved arrows bend through midpoint, snap straight, hit-test, and move cleanly", () => {
+  const straight: ArrowNote = { kind: "arrow", color: red, a: { x: 0, y: 100 }, b: { x: 200, y: 100 } };
+  assert.deepEqual(arrowMidpoint(straight), { x: 100, y: 100 });
+
+  // Dragging midpoint to (100, 40) bends the curve so its on-curve midpoint IS (100, 40).
+  const curved = arrowBendTo(straight, { x: 100, y: 40 }, 1);
+  assert.ok(curved.c);
+  assert.deepEqual(arrowMidpoint(curved), { x: 100, y: 40 });
+  assert.equal(arrowHandleAt(curved, { x: 100, y: 40 }, 1), "m");
+
+  // Exact bounding box reaches y=40 (curve apex), not y=-20 (control point).
+  const box = noteBox(c, curved, 1);
+  assert.equal(box.y, 40);
+  assert.equal(box.h, 60);
+
+  // Hit-testing hits the curved apex, misses the straight chord.
+  assert.equal(noteAt(c, [curved], { x: 100, y: 40 }, 1), 0);
+  assert.equal(noteAt(c, [curved], { x: 100, y: 100 }, 1), -1);
+
+  // Dragging near the straight chord snaps cleanly back to straight (c cleared).
+  const snapped = arrowBendTo(curved, { x: 100, y: 97 }, 1);
+  assert.equal(snapped.c, undefined);
+
+  // Moving translates a, b, and c together.
+  const shifted = moved(curved, 10, 20) as ArrowNote;
+  assert.deepEqual(arrowMidpoint(shifted), { x: 110, y: 60 });
+});
+
+test("elbow arrows compute 90-degree waypoints, bend, hit-test, and move", () => {
+  const elbow: ArrowNote = { kind: "arrow", color: red, a: { x: 0, y: 0 }, b: { x: 200, y: 100 }, style: "elbow" };
+  const pts = arrowElbowPoints(elbow);
+  assert.equal(pts.length, 4);
+  assert.deepEqual(pts[1], { x: 100, y: 0 });
+  assert.deepEqual(pts[2], { x: 100, y: 100 });
+  assert.deepEqual(arrowMidpoint(elbow), { x: 100, y: 50 });
+
+  const bent = arrowBendTo(elbow, { x: 140, y: 50 }, 1);
+  assert.equal(bent.elbow, 140);
+  assert.equal(noteAt(c, [bent], { x: 140, y: 50 }, 1), 0);
+  assert.equal(noteAt(c, [bent], { x: 50, y: 50 }, 1), -1);
+
+  const shifted = moved(bent, 25, 10) as ArrowNote;
+  assert.equal(shifted.elbow, 165);
+});
+
+test("auto multi-bend arrows hit-test, bound, handle, and move all waypoints", () => {
+  const pts = [{ x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }, { x: 0, y: 200 }];
+  const auto: ArrowNote = { kind: "arrow", color: red, a: pts[0], b: pts[3], style: "auto", pts };
+  assert.equal(isTiny(auto, 1), false);
+  assert.deepEqual(noteBox(c, auto, 1), { x: 0, y: 0, w: 100, h: 200 });
+  assert.equal(noteAt(c, [auto], { x: 50, y: 100 }, 1), 0);
+  assert.equal(noteAt(c, [auto], { x: 50, y: 50 }, 1), -1);
+  assert.equal(arrowHandleAt(auto, { x: 100, y: 100 }, 1), 1);
+
+  const shifted = moved(auto, 10, 20) as ArrowNote;
+  assert.deepEqual(shifted.pts?.[1], { x: 110, y: 120 });
 });

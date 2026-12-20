@@ -68,12 +68,14 @@ fn open_settings_at(app: &AppHandle, page: Option<&str>) {
         return;
     }
     let url = format!("settings.html{}", page.map(|p| format!("#{p}")).unwrap_or_default());
+    let show_self = app.state::<AppState>().settings.lock().unwrap().rec_show_self;
     if let Ok(win) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
         .title("Sky Shot Settings")
         .inner_size(1040.0, 620.0) // the Gallery's 3 columns; 620 tall still fits a 1080p laptop at 150%
         .min_inner_size(720.0, 520.0)
         .resizable(true)
         .maximizable(true)
+        .content_protected(!show_self)
         .center()
         .build()
     {
@@ -708,10 +710,15 @@ fn set_recording(app: AppHandle, window: WebviewWindow, r: RecordingSettings) ->
         s.rec_constant_fps = r.constant_fps;
         s.rec_show_self = r.show_self;
     })?;
-    // Apply immediately so the user doesn't need to restart Sky Shot (even mid-recording).
-    toast::set_capture_visible(&app, r.show_self);
-    record::set_frame_capture_visible(&app, r.show_self);
+    // Apply immediately to every open Sky Shot window (Settings, overlays, Shelf, toast, frame).
+    apply_capture_visibility(&app, r.show_self);
     Ok(settings_view(&app))
+}
+
+fn apply_capture_visibility(app: &AppHandle, show_self: bool) {
+    for w in app.webview_windows().values() {
+        let _ = w.set_content_protected(!show_self);
+    }
 }
 
 #[tauri::command]

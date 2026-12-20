@@ -185,6 +185,7 @@ fn ensure_window(app: &AppHandle) {
     if app.get_webview_window(LABEL).is_some() {
         return;
     }
+    let show_self = app.state::<AppState>().settings.lock().unwrap().rec_show_self;
     let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("shelf.html".into()))
         .title("Sky Shot shelf")
         .inner_size(WIN_W, 200.0)
@@ -198,6 +199,7 @@ fn ensure_window(app: &AppHandle) {
         .minimizable(false)
         .focused(false) // never steal focus from what the user is typing in
         .focusable(false)
+        .content_protected(!show_self)
         .visible(false) // the page asks for a size, which shows it
         .build();
     match built {

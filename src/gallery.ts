@@ -55,6 +55,16 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
 const shot = (name: string) => convertFileSrc(name, "shot");
 const what = (e: Entry) => (e.video ? "Video" : "Image");
 const videoStem = (p?: string) => (p ? p.split(/[\\/]/).pop()?.replace(/\.mp4$/i, "") ?? "" : "");
+const isDefaultVideoName = (stem: string) => /^Sky Shot \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}$/i.test(stem);
+const cardTitle = (e: Entry) => {
+  const stem = videoStem(e.video);
+  return e.video && stem && !isDefaultVideoName(stem) ? stem : when(e.created);
+};
+const cardSub = (e: Entry) => {
+  const stem = videoStem(e.video);
+  if (e.video) return stem && !isDefaultVideoName(stem) ? `${when(e.created)} · ${e.width}×${e.height}` : `Video · ${e.width}×${e.height}`;
+  return `Screenshot · ${e.width}×${e.height}`;
+};
 
 async function promptRename(e: Entry, nextName: string): Promise<boolean> {
   const trimmed = nextName.trim();
@@ -82,6 +92,18 @@ async function promptRename(e: Entry, nextName: string): Promise<boolean> {
   }
 }
 
+const ICON_COPY = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>';
+const ICON_RENAME = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a1.5 1.5 0 0 0 0-2.1l-1.9-1.9a1.5 1.5 0 0 0-2.1 0L4 16v4zM13.5 6.5l4 4" /></svg>';
+const ICON_FOLDER = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h4l2 2h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" /></svg>';
+const ICON_TRASH = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9.5 7V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v2M7 7l.8 12a1.5 1.5 0 0 0 1.5 1.4h5.4a1.5 1.5 0 0 0 1.5-1.4L17 7M10 11v6M14 11v6" /></svg>';
+
+function iconBtn(svg: string, label: string, className = "") {
+  const b = el("button", { className: `icon-btn ${className}`.trim(), title: label });
+  b.setAttribute("aria-label", label);
+  b.innerHTML = svg;
+  return b;
+}
+
 function card(e: Entry, query: string) {
   const img = el("img", { loading: "lazy", alt: "", src: shot(`${e.id}.thumb.png`) });
   img.onerror = () => img.classList.add("missing"); // a recording saved without a thumbnail
@@ -93,27 +115,28 @@ function card(e: Entry, query: string) {
   }
   thumb.onclick = () => view(e);
 
-  const star = el("button", { className: "star", title: e.starred ? "Starred: kept forever" : "Star to keep forever" });
+  const star = el("button", { className: "star thumb-star", title: e.starred ? "Starred: kept forever" : "Star to keep forever" });
   star.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" /></svg>';
   star.setAttribute("aria-pressed", String(e.starred));
   star.setAttribute("aria-label", "Star");
-  star.onclick = async () => {
+  star.onclick = async (ev) => {
+    ev.stopPropagation();
     await invoke("history_star", { id: e.id, starred: !e.starred });
     e.starred = !e.starred;
     render();
   };
 
-  const meta = el("div", { className: "meta" }, el("time", { textContent: when(e.created) }), el("span", { className: "dims", textContent: `${e.width}×${e.height}` }), star);
+  const thumbWrap = el("div", { className: "thumb-wrap" }, thumb, star);
 
-  const stem = e.video ? videoStem(e.video) : "";
-  const titleRow = e.video
-    ? el("div", { className: "video-name-row" }, el("span", { className: "video-name", textContent: stem, title: `${stem}.mp4` }))
-    : null;
+  const titleEl = el("div", { className: "card-title", textContent: cardTitle(e), title: e.video ? `${videoStem(e.video)}.mp4` : cardTitle(e) });
+  const subEl = el("div", { className: "card-sub", textContent: cardSub(e) });
+  const info = el("div", { className: "card-info" }, titleEl, subEl);
+
   let renameBtn: HTMLButtonElement | null = null;
-  if (e.video && titleRow) {
-    renameBtn = el("button", { className: "edit-name", textContent: "Rename", title: "Rename video" });
+  if (e.video) {
+    renameBtn = iconBtn(ICON_RENAME, "Rename video", "edit-name");
     renameBtn.onclick = () => {
-      if (titleRow.querySelector("form")) return;
+      if (titleEl.querySelector("form")) return;
       const input = Object.assign(document.createElement("input"), {
         type: "text",
         className: "video-name-input",
@@ -124,12 +147,11 @@ function card(e: Entry, query: string) {
       input.setAttribute("aria-label", "Video name");
       const saveBtn = el("button", { type: "submit", className: "video-name-save", textContent: "Save" });
       const form = el("form", { className: "video-name-form" }, input, saveBtn);
-      titleRow.replaceChildren(form);
+      titleEl.replaceChildren(form);
       input.focus();
       input.select();
       const cancel = () => {
-        const cur = videoStem(e.video);
-        titleRow.replaceChildren(el("span", { className: "video-name", textContent: cur, title: `${cur}.mp4` }));
+        titleEl.textContent = cardTitle(e);
       };
       input.addEventListener("keydown", (ev) => {
         if (ev.key === "Escape") {
@@ -153,12 +175,12 @@ function card(e: Entry, query: string) {
   const parts = query ? snippet(e.text, query) : null;
   const snip = parts && el("p", { className: "snip" }, parts[0], el("mark", { textContent: parts[1] }), parts[2]);
 
-  const copyBtn = el("button", { textContent: "Copy" });
+  const copyBtn = iconBtn(ICON_COPY, "Copy");
   copyBtn.onclick = () => copy(e);
-  const reveal = el("button", { textContent: "Show in folder" });
+  const reveal = iconBtn(ICON_FOLDER, "Show in folder");
   reveal.onclick = () => invoke("history_reveal", { id: e.id }).catch((err) => say(String(err)));
   // Two clicks to delete, without a dialog: the first arms it for 3 s. A video goes to the Recycle Bin.
-  const del = el("button", { className: "del", textContent: "Delete", title: e.video ? "Moves the video to the Recycle Bin" : "" });
+  const del = iconBtn(ICON_TRASH, e.video ? "Delete (moves video to Recycle Bin)" : "Delete", "del");
   let armed = 0;
   del.onclick = async () => {
     if (!armed) {
@@ -166,7 +188,7 @@ function card(e: Entry, query: string) {
       del.classList.add("confirm");
       armed = window.setTimeout(() => {
         armed = 0;
-        del.textContent = "Delete";
+        del.innerHTML = ICON_TRASH;
         del.classList.remove("confirm");
       }, 3000);
       return;
@@ -185,9 +207,8 @@ function card(e: Entry, query: string) {
   return el(
     "article",
     { className: "card" },
-    thumb,
-    meta,
-    ...(titleRow ? [titleRow] : []),
+    thumbWrap,
+    info,
     ...(snip ? [snip] : []),
     el("div", { className: "actions" }, copyBtn, ...(renameBtn ? [renameBtn] : []), reveal, del),
   );

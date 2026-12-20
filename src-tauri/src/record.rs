@@ -74,13 +74,6 @@ mod imp {
     /// The frame window is this much bigger than the area on each side (physical px).
     const FRAME_PAD: i32 = 3;
 
-    /// Update whether the area recording frame is visible to screen capture and recordings.
-    pub fn set_frame_capture_visible(app: &AppHandle, visible: bool) {
-        if let Some(w) = app.get_webview_window(FRAME) {
-            let _ = w.set_content_protected(!visible);
-        }
-    }
-
     /// Pre-created hidden, like the notification card (windows are built on the main thread).
     pub fn create_frame(app: &AppHandle) {
         let show_self = app.state::<AppState>().settings.lock().unwrap().rec_show_self;
@@ -577,7 +570,6 @@ mod other {
     pub fn toggle_pause(_: &AppHandle) {}
     pub fn show_controls(_: &AppHandle) {}
     pub fn create_frame(_: &AppHandle) {}
-    pub fn set_frame_capture_visible(_: &AppHandle, _: bool) {}
     pub fn stop(_: &AppHandle) {}
     pub fn finish_now() {}
     pub fn reveal_last() -> Result<(), String> {

@@ -50,6 +50,7 @@ fn get_or_create(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> 
     if let Some(w) = app.get_webview_window(label) {
         return Ok(w);
     }
+    let show_self = app.state::<AppState>().settings.lock().unwrap().rec_show_self;
     WebviewWindowBuilder::new(app, label, WebviewUrl::App("overlay.html".into()))
         .title("Screenshot overlay")
         .decorations(false)
@@ -57,6 +58,7 @@ fn get_or_create(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> 
         .skip_taskbar(true)
         .resizable(false)
         .shadow(false)
+        .content_protected(!show_self)
         .visible(false)
         .focused(false)
         .background_color(Color(0, 0, 0, 255))

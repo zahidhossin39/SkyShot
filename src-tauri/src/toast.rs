@@ -49,13 +49,6 @@ pub fn hidden_from_capture(app: &AppHandle) -> bool {
     HIDDEN_FROM_CAPTURE && !app.state::<crate::state::AppState>().settings.lock().unwrap().rec_show_self
 }
 
-/// Update whether the notification card is visible to screen capture and recordings.
-pub fn set_capture_visible(app: &AppHandle, visible: bool) {
-    if let Some(win) = window(app) {
-        let _ = win.set_content_protected(!visible);
-    }
-}
-
 /// Pre-create the hidden window (setup runs on the main thread; building windows from other
 /// threads or sync commands deadlocks WebView2).
 pub fn create(app: &AppHandle) {

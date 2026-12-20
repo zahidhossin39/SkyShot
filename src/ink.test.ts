@@ -1,7 +1,7 @@
 // Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { recognize, resized, snapAngle, strokePath } from "./ink.ts";
+import { beautifyPolyline, OneEuroFilter, recognize, resized, snapAngle, strokePath } from "./ink.ts";
 
 type P = { x: number; y: number };
 // Repeatable hand wobble: up to ±amp px.
@@ -57,4 +57,50 @@ test("Shift snaps to 45°, and a snapped shape resizes as you drag on", () => {
 test("a stroke and a single click both give an outline", () => {
   assert.match(strokePath([[0, 0, 0.5], [50, 10, 0.5], [100, 0, 0.5]], 8, false), /^M.*Z$/);
   assert.match(strokePath([[5, 5, 0.5]], 8, false), /^M.*Z$/, "a dot");
+  assert.match(strokePath([[0, 0, 0.5], [50, 10, 0.5]], 8, false, "steady", false), /^M.*Z$/, "steady live stroke");
+});
+
+test("OneEuroFilter damps slow jitter while tracking fast moves", () => {
+  const f = new OneEuroFilter(false);
+  f.filter(100, 100, 0);
+  // Slow jitter (+/- 4 px every 16 ms): filtered output should stay much quieter than raw input.
+  let maxDev = 0;
+  for (let i = 1; i <= 20; i++) {
+    const raw = 100 + (i % 2 ? 4 : -4);
+    const out = f.filter(raw, 100, i * 16);
+    maxDev = Math.max(maxDev, Math.abs(out.x - 100));
+  }
+  assert.ok(maxDev < 2.2, `expected damped jitter < 2.2px, got ${maxDev}`);
+  // Fast jump: filter should catch up rapidly (high speed raises cutoff).
+  const fast = f.filter(500, 100, 21 * 16);
+  assert.ok(fast.x > 250, `expected fast catch-up > 250, got ${fast.x}`);
+});
+
+test("beautifyPolyline cleans a wobbly down-left-down-right path into crisp 90° turns", () => {
+  const seg = (a: P, b: P) => along(a, b, 15, 3);
+  const raw = [
+    ...seg({ x: 300, y: 100 }, { x: 304, y: 200 }), // down
+    ...seg({ x: 304, y: 200 }, { x: 150, y: 205 }), // left
+    ...seg({ x: 150, y: 205 }, { x: 146, y: 400 }), // down
+    ...seg({ x: 146, y: 400 }, { x: 260, y: 396 }), // right
+  ];
+  const clean = beautifyPolyline(raw, 1);
+  assert.equal(clean.length, 5, `expected 5 waypoints (4 straight turns), got ${clean.length}: ${JSON.stringify(clean)}`);
+  assert.equal(clean[1].x, clean[0].x, "first segment snapped vertical");
+  assert.equal(clean[2].y, clean[1].y, "second segment snapped horizontal");
+  assert.equal(clean[3].x, clean[2].x, "third segment snapped vertical");
+  assert.equal(clean[4].y, clean[3].y, "fourth segment snapped horizontal");
+});
+
+test("recognize with allowPolyline snaps sloppy circles and multi-bend paths, keeps waves freehand", () => {
+  // Slightly open hand-drawn circle (gap ~20% of diameter) still snaps to a clean circle.
+  const openCircle = Array.from({ length: 48 }, (_, i) => {
+    const t = (i / 52) * Math.PI * 2;
+    return { x: 200 + 60 * Math.cos(t) + wobble(3), y: 200 + 58 * Math.sin(t) + wobble(3) };
+  });
+  assert.equal(recognize(openCircle, MIN, true)?.kind, "ellipse");
+
+  // Clean L-turn snaps to polyline.
+  const lTurn = [...along({ x: 0, y: 0 }, { x: 150, y: 2 }, 15, 2), ...along({ x: 150, y: 2 }, { x: 152, y: 150 }, 15, 2)];
+  assert.equal(recognize(lTurn, MIN, true)?.kind, "polyline");
 });

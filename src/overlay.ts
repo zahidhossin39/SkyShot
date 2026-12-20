@@ -6,9 +6,29 @@
 
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { COLORS, clearDarkCache, drawNote, FONT_PX, isTiny, markRect, moved, noteAt, noteBox, type Note, type NoteKind, type Point, type Rect } from "./annotate";
+import {
+  arrowBendTo,
+  arrowHandleAt,
+  COLORS,
+  clearDarkCache,
+  drawArrowHandles,
+  drawNote,
+  FONT_PX,
+  isTiny,
+  markRect,
+  moved,
+  noteAt,
+  noteBox,
+  type ArrowHandle,
+  type ArrowNote,
+  type ArrowStyle,
+  type Note,
+  type NoteKind,
+  type Point,
+  type Rect,
+} from "./annotate";
 import { findActions, findSensitive, type Action, type Word } from "./detect";
-import { recognize, resized, snapAngle, type Shape } from "./ink";
+import { beautifyPolyline, OneEuroFilter, recognize, resized, snapAngle, type InkPoint, type PenStyle, type Shape } from "./ink";
 import { contrast, format, FORMATS, grade, type Format, type RGB } from "./color";
 import { blurRgba, supportsCssBlur } from "./blur";
 import { isPrimaryMod, primaryModLabel, rewriteTooltipKey } from "./platform";
@@ -29,12 +49,13 @@ type Drag =
   | { kind: "move"; origin: Point; start: Rect }
   | { kind: "resize"; origin: Point; start: Rect; handle: Handle }
   | { kind: "op"; origin: Point }
-  | { kind: "note"; origin: Point } // drawing the last note in `notes`
+  | { kind: "note"; origin: Point; raw?: Point[] } // drawing the last note in `notes`
   | { kind: "notemove"; origin: Point; start: Note }
+  | { kind: "arrowhandle"; origin: Point; handle: ArrowHandle; start: ArrowNote }
   | { kind: "opmove"; origin: Point; start: Rect; handle?: Handle } // handle: resizing, not moving
   // Drawing the last note in `notes` with the pen. at: pointer now. still: where it last came to
   // rest (for hold-to-snap). snap: the shape it snapped to, resized while you keep dragging.
-  | { kind: "pen"; origin: Point; at: Point; still: Point; straight?: boolean; snap?: { shape: Shape; from: Point } };
+  | { kind: "pen"; origin: Point; at: Point; still: Point; filter: OneEuroFilter; straight?: boolean; snap?: { shape: Shape; from: Point } };
 
 const ACCENT = "#499cab"; // M3 primary, tone 60 of the logo's sky blue: reads on dimmed and bright pixels
 const MIN_SIZE = 3;
@@ -69,6 +90,11 @@ actx.imageSmoothingQuality = "high";
 /** Screenshot + redactions, without annotations, so notes can be redrawn on every mouse move. */
 const base = document.createElement("canvas");
 const bctx = base.getContext("2d")!;
+/** Offscreen cache of base + committed notes (everything except the active stroke/arrow being dragged). */
+const committed = document.createElement("canvas");
+const cctx = committed.getContext("2d")!;
+let committedReady = false;
+let livePredicted: InkPoint[] = [];
 
 let mode: Mode = "capture";
 let onWayland = false;
@@ -94,6 +120,9 @@ let pickedOp: { op: number; rect: number } | null = null;
 let color = COLORS[0];
 let penSize = 5; // CSS px
 let penAlpha = 1;
+let penStyle: PenStyle = "ink";
+let penAuto = true;
+let arrowStyle: ArrowStyle = "auto";
 /** Where the pen would touch down (physical px), for the size ring; null while drawing or away. */
 let penHover: Point | null = null;
 const penSizeInput = $<HTMLInputElement>("pen-size");
@@ -129,6 +158,15 @@ function toPhys(e: MouseEvent): Point {
   return {
     x: Math.max(0, Math.min(W, Math.round(e.clientX * s))),
     y: Math.max(0, Math.min(H, Math.round(e.clientY * s))),
+  };
+}
+
+/** Sub-pixel physical coords for pen input: avoids 1 px stairsteps before One Euro + perfect-freehand. */
+function toPhysFloat(e: MouseEvent): Point {
+  const s = scale();
+  return {
+    x: Math.max(0, Math.min(W, e.clientX * s)),
+    y: Math.max(0, Math.min(H, e.clientY * s)),
   };
 }
 
@@ -275,10 +313,32 @@ function setOpRect(at: { op: number; rect: number }, r: Rect) {
   ops[at.op] = { ...op, rects: op.rects.map((x, j) => (j === at.rect ? r : x)) };
 }
 
-/** Annotations changed: base + every note. Cheap, so it runs on every mouse move. */
-function drawNotes() {
-  vctx.drawImage(base, 0, 0);
+/** Pre-render base + every note except `excludeIdx` onto `committed` so live drags stay 60-240 fps. */
+function bakeCommitted(excludeIdx: number) {
+  if (committed.width !== W || committed.height !== H) {
+    committed.width = W;
+    committed.height = H;
+  }
+  cctx.drawImage(base, 0, 0);
   const s = scale();
+  let step = 0;
+  notes.forEach((n, i) => {
+    const num = n.kind === "step" ? ++step : 0;
+    if (i !== excludeIdx && i !== editing?.idx) drawNote(cctx, n, s, num);
+  });
+  committedReady = true;
+}
+
+/** Annotations changed: base + every note. When `liveIdx >= 0`, composites `committed` + just that note. */
+function drawNotes(liveIdx = -1, last = true) {
+  const s = scale();
+  if (liveIdx >= 0 && committedReady && notes[liveIdx]) {
+    vctx.drawImage(committed, 0, 0);
+    drawNote(vctx, notes[liveIdx], s, 0, { last, predicted: livePredicted });
+    return;
+  }
+  committedReady = false;
+  vctx.drawImage(base, 0, 0);
   let step = 0;
   notes.forEach((n, i) => i !== editing?.idx && drawNote(vctx, n, s, n.kind === "step" ? ++step : 0));
 }
@@ -390,12 +450,17 @@ function renderUI() {
   }
 
   if (notes[picked]) {
-    const b = noteBox(vctx, notes[picked], s);
-    const pd = 5 * s;
-    uctx.setLineDash([4 * s, 3 * s]);
-    uctx.strokeStyle = ACCENT;
-    uctx.strokeRect(b.x - pd, b.y - pd, b.w + 2 * pd, b.h + 2 * pd);
-    uctx.setLineDash([]);
+    const n = notes[picked];
+    if (n.kind === "arrow") {
+      drawArrowHandles(uctx, n, s, ACCENT);
+    } else {
+      const b = noteBox(vctx, n, s);
+      const pd = 5 * s;
+      uctx.setLineDash([4 * s, 3 * s]);
+      uctx.strokeStyle = ACCENT;
+      uctx.strokeRect(b.x - pd, b.y - pd, b.w + 2 * pd, b.h + 2 * pd);
+      uctx.setLineDash([]);
+    }
   }
 
   // Smart Redact suggestions: red = will be hidden, faint = kept visible.
@@ -476,6 +541,8 @@ function updateChrome() {
     toolbar.querySelector<HTMLElement>(".swatch")!.style.background = color;
     const opts = toolbar.querySelector<HTMLElement>(".pen-opts")!;
     opts.hidden = colorOpen || (tool !== "pen" && notes[picked]?.kind !== "pen");
+    const arrowOpts = toolbar.querySelector<HTMLElement>(".arrow-opts")!;
+    arrowOpts.hidden = colorOpen || (tool !== "arrow" && notes[picked]?.kind !== "arrow");
     colorPop.hidden = !colorOpen;
     colorPop.querySelectorAll<HTMLElement>("[data-color]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.color === color)));
     if (/^#[0-9a-f]{6}$/i.test(color)) colorCustom.value = color;
@@ -483,6 +550,9 @@ function updateChrome() {
     penAlphaInput.value = String(Math.round(penAlpha * 100));
     $("pen-size-val").textContent = String(penSize);
     $("pen-alpha-val").textContent = `${Math.round(penAlpha * 100)}%`;
+    $("pen-auto").setAttribute("aria-pressed", String(penAuto));
+    opts.querySelectorAll<HTMLElement>("[data-pen-style]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.penStyle === penStyle)));
+    arrowOpts.querySelectorAll<HTMLElement>("[data-arrow-style]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.arrowStyle === arrowStyle)));
     placeNear(toolbar, sel);
     // Panels sit away from the selection when there's room and clamp inside viewport edges.
     const tb = toolbar.getBoundingClientRect();
@@ -499,6 +569,7 @@ function updateChrome() {
       el.style.left = `${clampedX - tb.left}px`;
     };
     if (!opts.hidden) placePop(opts, '[data-tool="pen"]');
+    if (!arrowOpts.hidden) placePop(arrowOpts, '[data-tool="arrow"]');
     if (colorOpen) placePop(colorPop, '[data-action="color"]');
   }
 
@@ -530,6 +601,8 @@ function placeSizeLabel(r: Rect) {
   if (!panel.hidden) obstacles.push(domRect(panel));
   const penOptsEl = toolbar.querySelector<HTMLElement>(".pen-opts");
   if (!toolbar.hidden && penOptsEl && !penOptsEl.hidden) obstacles.push(domRect(penOptsEl));
+  const arrowOptsEl = toolbar.querySelector<HTMLElement>(".arrow-opts");
+  if (!toolbar.hidden && arrowOptsEl && !arrowOptsEl.hidden) obstacles.push(domRect(arrowOptsEl));
   if (!toolbar.hidden && !colorPop.hidden) obstacles.push(domRect(colorPop));
 
   const candidates: { x: number; y: number }[] = [
@@ -1084,7 +1157,10 @@ function cancelSmart() {
 // ---------------------------------------------------------------- annotations
 
 function newNote(kind: Exclude<NoteKind, "text" | "pen">, p: Point): Note {
-  if (kind === "arrow") return { kind, color, a: p, b: p };
+  if (kind === "arrow") {
+    if (arrowStyle === "auto") return { kind, color, a: p, b: p, style: "auto", pts: [p, p] };
+    return { kind, color, a: p, b: p, ...(arrowStyle === "elbow" ? { style: "elbow" as const } : {}) };
+  }
   if (kind === "step") return { kind, color, at: p };
   return { kind, color, r: { x: p.x, y: p.y, w: 0, h: 0 } };
 }
@@ -1206,6 +1282,41 @@ function setPen(size: number, alpha: number) {
 }
 penSizeInput.addEventListener("input", () => setPen(+penSizeInput.value, penAlpha));
 penAlphaInput.addEventListener("input", () => setPen(penSize, +penAlphaInput.value / 100));
+$("pen-auto").addEventListener("click", () => {
+  penAuto = !penAuto;
+  updateChrome();
+});
+toolbar.querySelectorAll<HTMLButtonElement>("[data-pen-style]").forEach((b) =>
+  b.addEventListener("click", () => {
+    penStyle = b.dataset.penStyle as PenStyle;
+    const n = notes[picked];
+    if (n?.kind === "pen" && (n.style ?? "ink") !== penStyle) {
+      snapshot();
+      notes[picked] = { ...n, style: penStyle };
+      drawNotes();
+    }
+    updateChrome();
+  }),
+);
+toolbar.querySelectorAll<HTMLButtonElement>("[data-arrow-style]").forEach((b) =>
+  b.addEventListener("click", () => {
+    arrowStyle = b.dataset.arrowStyle as ArrowStyle;
+    const n = notes[picked];
+    if (n?.kind === "arrow" && (n.style ?? "curved") !== arrowStyle) {
+      snapshot();
+      const { c: _c, elbow: _e, pts: _p, ...baseArrow } = n;
+      void _c;
+      void _e;
+      void _p;
+      if (arrowStyle === "auto") notes[picked] = { ...baseArrow, style: "auto", pts: [n.a, n.b] };
+      else if (arrowStyle === "elbow") notes[picked] = { ...baseArrow, style: "elbow" };
+      else notes[picked] = { ...baseArrow, style: "curved" };
+      drawNotes();
+      renderUI();
+    }
+    updateChrome();
+  }),
+);
 for (const el of [penSizeInput, penAlphaInput]) {
   el.addEventListener("change", () => {
     sliding = false;
@@ -1375,6 +1486,8 @@ function positionSwatches() {
   }
   const penOptsEl = toolbar.querySelector<HTMLElement>(".pen-opts");
   if (!toolbar.hidden && penOptsEl && !penOptsEl.hidden) obstacles.push(domRect(penOptsEl));
+  const arrowOptsEl = toolbar.querySelector<HTMLElement>(".arrow-opts");
+  if (!toolbar.hidden && arrowOptsEl && !arrowOptsEl.hidden) obstacles.push(domRect(arrowOptsEl));
   if (!toolbar.hidden && !colorPop.hidden) obstacles.push(domRect(colorPop));
 
   const hr = !hint.hidden ? domRect(hint) : null;
@@ -1460,6 +1573,8 @@ ui.addEventListener("mousedown", (e) => {
   if (picking) return pickAt(p);
   const editable = mode === "capture" && sel;
   if (editable && tool === "pen" && inside(p, sel!)) return; // the pen uses pointer events (below)
+  const pickedArrow = notes[picked]?.kind === "arrow" ? (notes[picked] as ArrowNote) : null;
+  const arrowHandle = editable && pickedArrow && (tool === "select" || tool === "arrow") ? arrowHandleAt(pickedArrow, p, scale()) : null;
   const hit = editable && tool === "select" ? noteAt(vctx, notes, p, scale()) : -1;
   // Notes sit above redactions, so a note under the pointer wins.
   // A picked redaction's handles come first: they can sit on the selection's own edge.
@@ -1468,7 +1583,11 @@ ui.addEventListener("mousedown", (e) => {
   const opHandle = editable && tool === "select" && prevRect ? handleAt(p, prevRect) : null;
   const opHit = editable && tool === "select" && hit < 0 && inside(p, sel!) && !handleAt(p, sel!) ? opAt(p) : null;
   pickedOp = null;
-  if (opHandle && prevOp && prevRect) {
+  if (arrowHandle !== null && pickedArrow) {
+    snapshot();
+    bakeCommitted(picked);
+    drag = { kind: "arrowhandle", origin: p, handle: arrowHandle, start: { ...pickedArrow } };
+  } else if (opHandle && prevOp && prevRect) {
     pickedOp = prevOp;
     snapshot(); // dropped on mouseup if the size didn't change
     drag = { kind: "opmove", origin: p, start: { ...prevRect }, handle: opHandle };
@@ -1480,8 +1599,13 @@ ui.addEventListener("mousedown", (e) => {
     }
     snapshot();
     notes.push(newNote(tool, p));
-    drawNotes();
-    if (tool !== "step") drag = { kind: "note", origin: p };
+    if (tool !== "step") {
+      bakeCommitted(notes.length - 1);
+      drag = { kind: "note", origin: p, ...(tool === "arrow" && arrowStyle === "auto" ? { raw: [p] } : {}) };
+      drawNotes(notes.length - 1);
+    } else {
+      drawNotes();
+    }
   } else if (editable && isRedact(tool) && inside(p, sel!)) {
     drag = { kind: "op", origin: p };
     pendingOp = { x: p.x, y: p.y, w: 0, h: 0 };
@@ -1491,8 +1615,10 @@ ui.addEventListener("mousedown", (e) => {
     picked = hit;
     color = notes[hit].color;
     const n = notes[hit];
-    if (n.kind === "pen") [penSize, penAlpha] = [n.size, n.alpha ?? 1];
+    if (n.kind === "pen") [penSize, penAlpha, penStyle] = [n.size, n.alpha ?? 1, n.style ?? "ink"];
+    if (n.kind === "arrow") arrowStyle = n.style ?? "curved";
     snapshot(); // dropped on mouseup if it didn't actually move
+    bakeCommitted(picked);
     drag = { kind: "notemove", origin: p, start: notes[hit] };
   } else if (opHit) {
     picked = -1;
@@ -1538,6 +1664,8 @@ window.addEventListener("mousemove", (e) => {
       // crosshair: the loupe shows exactly which pixel a click takes
     } else if (smart) {
       cursor = overWord(p) ? "pointer" : "default";
+    } else if (mode === "capture" && sel && (tool === "select" || tool === "arrow") && notes[picked]?.kind === "arrow" && arrowHandleAt(notes[picked] as ArrowNote, p, scale()) !== null) {
+      cursor = "grab";
     } else if (mode === "capture" && sel && tool === "select") {
       const pr = pickedRect();
       const h = (pr && handleAt(p, pr)) || handleAt(p, sel);
@@ -1579,13 +1707,38 @@ window.addEventListener("mousemove", (e) => {
   } else if (drag.kind === "note" && sel) {
     const n = notes[notes.length - 1];
     const q = { x: Math.max(sel.x, Math.min(sel.x + sel.w, p.x)), y: Math.max(sel.y, Math.min(sel.y + sel.h, p.y)) };
-    if (n.kind === "arrow") n.b = q;
-    else if (n.kind === "rect") n.r = rectFrom(drag.origin, q);
+    if (n.kind === "arrow") {
+      if (n.style === "auto" && drag.raw) {
+        const lastRaw = drag.raw[drag.raw.length - 1];
+        if (Math.hypot(q.x - lastRaw.x, q.y - lastRaw.y) >= 2 * scale()) drag.raw.push(q);
+        const clean = e.shiftKey ? [drag.raw[0], snapAngle(drag.raw[0], q)] : beautifyPolyline(drag.raw, scale());
+        n.pts = clean;
+        n.a = clean[0];
+        n.b = clean[clean.length - 1];
+      } else {
+        n.b = e.shiftKey ? snapAngle(n.a, q) : q;
+      }
+    } else if (n.kind === "rect") n.r = rectFrom(drag.origin, q);
     else if (n.kind === "mark") n.r = markRect(drag.origin, q, sel, scale());
-    drawNotes();
+    drawNotes(notes.length - 1);
+  } else if (drag.kind === "arrowhandle" && sel && notes[picked]?.kind === "arrow") {
+    const cur = notes[picked] as ArrowNote;
+    const q = { x: Math.max(sel.x, Math.min(sel.x + sel.w, p.x)), y: Math.max(sel.y, Math.min(sel.y + sel.h, p.y)) };
+    if (typeof drag.handle === "number" && cur.pts) {
+      const handleIdx = drag.handle;
+      const nextPts = cur.pts.map((pt, idx) => (idx === handleIdx ? q : pt));
+      notes[picked] = { ...cur, pts: nextPts, a: nextPts[0], b: nextPts[nextPts.length - 1] };
+    } else if (drag.handle === "m") {
+      notes[picked] = arrowBendTo(cur, q, scale());
+    } else if (drag.handle === "a") {
+      notes[picked] = { ...cur, a: e.shiftKey ? snapAngle(cur.b, q) : q };
+    } else {
+      notes[picked] = { ...cur, b: e.shiftKey ? snapAngle(cur.a, q) : q };
+    }
+    drawNotes(picked);
   } else if (drag.kind === "notemove") {
     notes[picked] = moved(drag.start, dx, dy);
-    drawNotes();
+    drawNotes(picked);
   } else if (drag.kind === "opmove" && drag.handle && pickedOp && sel) {
     const s0 = drag.start;
     const min = 4 * scale();
@@ -1637,12 +1790,28 @@ window.addEventListener("mouseup", () => {
     if (pendingOp.w >= MIN_SIZE && pendingOp.h >= MIN_SIZE) addRedaction({ tool, rects: [pendingOp] });
     pendingOp = null;
   }
-  if (d.kind === "note" && isTiny(notes[notes.length - 1], scale())) {
-    notes.pop(); // an accidental click with a drag tool
-    history.pop();
+  if (d.kind === "note") {
+    const lastNote = notes[notes.length - 1];
+    if (lastNote?.kind === "arrow" && lastNote.style === "auto" && d.raw && d.raw.length >= 2) {
+      const clean = beautifyPolyline(d.raw, scale());
+      lastNote.pts = clean;
+      lastNote.a = clean[0];
+      lastNote.b = clean[clean.length - 1];
+    }
+    if (isTiny(lastNote, scale())) {
+      notes.pop(); // an accidental click with a drag tool
+      history.pop();
+    } else if (lastNote?.kind === "arrow" && lastNote.style !== "auto") {
+      // Auto-select Curved/Elbow arrows so their midpoint bend dot is ready right away.
+      // Auto-bend arrows stay clean with no floating dots (still editable in Select tool).
+      picked = notes.length - 1;
+    }
     drawNotes();
   }
-  if (d.kind === "notemove" && JSON.stringify(notes[picked]) === JSON.stringify(d.start)) history.pop(); // just a click
+  if (d.kind === "notemove" || d.kind === "arrowhandle") {
+    if (JSON.stringify(notes[picked]) === JSON.stringify(d.start)) history.pop(); // just a click
+    drawNotes();
+  }
   if (d.kind === "opmove") {
     const r = pickedRect();
     if (r && r.x === d.start.x && r.y === d.start.y && r.w === d.start.w && r.h === d.start.h) history.pop(); // just a click
@@ -1656,7 +1825,7 @@ window.addEventListener("mouseup", () => {
 // Pointer events, not mouse ones: they carry pen pressure and every sample the OS took between
 // frames (coalesced events), so a fast stroke stays a smooth curve instead of joined straight bits.
 
-const HOLD_MS = 500; // hold still this long to snap (Apple Markup / QuickShape feel)
+const HOLD_MS = 400; // hold still this long to snap (Apple Markup / QuickShape feel)
 let redrawQueued = false;
 
 /** One redraw per frame, however many pointer samples arrive. */
@@ -1665,7 +1834,8 @@ function redrawSoon() {
   redrawQueued = true;
   requestAnimationFrame(() => {
     redrawQueued = false;
-    drawNotes();
+    if (drag?.kind === "pen") drawNotes(notes.length - 1, false);
+    else drawNotes();
   });
 }
 
@@ -1693,18 +1863,22 @@ function armHold() {
 
 ui.addEventListener("pointerdown", (e) => {
   if (tool !== "pen" || e.button !== 0 || busy || smart || editing || mode !== "capture" || !sel) return;
-  const p = toPhys(e);
+  const p = toPhysFloat(e);
   if (!inside(p, sel)) return; // outside the selection: mousedown starts a new one, as usual
   e.preventDefault(); // this press is a stroke: no mousedown
   ui.setPointerCapture(e.pointerId);
   snapshot();
   picked = -1;
   const pen = e.pointerType === "pen";
-  notes.push({ kind: "pen", color, size: penSize, alpha: penAlpha, pts: [[p.x, p.y, pen ? e.pressure : 0.5]], pen });
+  const filter = new OneEuroFilter(pen);
+  const f0 = within(filter.filter(p.x, p.y, e.timeStamp), sel);
+  livePredicted = [];
+  notes.push({ kind: "pen", color, size: penSize, alpha: penAlpha, style: penStyle, pts: [[f0.x, f0.y, pen ? e.pressure : 0.5]], pen });
+  bakeCommitted(notes.length - 1);
   penHover = null; // the ink itself shows where it is now
-  drag = { kind: "pen", origin: p, at: p, still: p };
+  drag = { kind: "pen", origin: f0, at: f0, still: f0, filter };
   armHold();
-  drawNotes();
+  drawNotes(notes.length - 1, false);
   updateChrome();
   renderUI();
 });
@@ -1712,8 +1886,9 @@ ui.addEventListener("pointerdown", (e) => {
 ui.addEventListener("pointermove", (e) => {
   const n = penNote();
   if (drag?.kind !== "pen" || !sel || !n) return;
-  const p = within(toPhys(e), sel);
+  const p = within(toPhysFloat(e), sel);
   drag.at = p;
+  livePredicted = [];
   if (drag.snap) {
     n.pts = resized(drag.snap.shape, drag.snap.from, p).map((q) => [q.x, q.y, 0.5]);
   } else if (e.shiftKey || drag.straight) {
@@ -1725,9 +1900,20 @@ ui.addEventListener("pointermove", (e) => {
   } else {
     const samples = e.getCoalescedEvents?.() ?? [];
     for (const ev of samples.length ? samples : [e]) {
-      const q = within(toPhys(ev), sel);
+      const raw = within(toPhysFloat(ev), sel);
+      const q = within(drag.filter.filter(raw.x, raw.y, ev.timeStamp), sel);
       const [lx, ly] = n.pts[n.pts.length - 1];
-      if (Math.hypot(q.x - lx, q.y - ly) >= 1) n.pts.push([q.x, q.y, n.pen ? ev.pressure : 0.5]);
+      if (Math.hypot(q.x - lx, q.y - ly) >= 0.75) n.pts.push([q.x, q.y, n.pen ? ev.pressure : 0.5]);
+    }
+    // Ephemeral predicted tip for ultra-low-latency feel (never committed to n.pts).
+    const predicted = e.getPredictedEvents?.() ?? [];
+    if (predicted.length && n.pts.length >= 2) {
+      const last = predicted[predicted.length - 1];
+      const pq = within(toPhysFloat(last), sel);
+      const [lx, ly] = n.pts[n.pts.length - 1];
+      if (Math.hypot(pq.x - lx, pq.y - ly) <= 40 * scale()) {
+        livePredicted = [[pq.x, pq.y, n.pen ? last.pressure : 0.5]];
+      }
     }
   }
   // Moving on re-arms the hold timer; a few pixels of jitter while holding doesn't.
@@ -1741,6 +1927,17 @@ ui.addEventListener("pointermove", (e) => {
 function endStroke() {
   if (drag?.kind !== "pen") return;
   clearTimeout(holdTimer);
+  const n = penNote();
+  if (penAuto && n && !n.shape && !drag.snap && !drag.straight && n.pts.length >= 4) {
+    // Instant auto-clean on release: turn rough circles, boxes, lines, and multi-bend turns
+    // into crisp geometric shapes in < 1 ms without needing to hold still.
+    const shape = recognize(n.pts.map(([x, y]) => ({ x, y })), 32 * scale(), true);
+    if (shape) {
+      n.pts = shape.pts.map((q) => [q.x, q.y, 0.5]);
+      n.shape = true;
+    }
+  }
+  livePredicted = [];
   drag = null;
   drawNotes();
   updateChrome();

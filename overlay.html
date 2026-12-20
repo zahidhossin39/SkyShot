@@ -38,10 +38,10 @@
         </button>
       </div>
       <div class="group" role="group" aria-label="Annotate">
-        <button data-tool="pen" data-name="Draw" data-key="D" data-desc="Draw freely (pen tablets feel the pressure). Hold still at the end of a stroke to snap it into a clean line, circle or box, then keep dragging to resize. Shift draws a straight line.">
+        <button data-tool="pen" data-name="Draw" data-key="D" data-desc="Draw smoothly — rough circles, boxes, lines and turns auto-clean the instant you let go (toggle Auto-clean off for raw ink). Shift draws a straight line.">
           <svg viewBox="0 0 24 24"><path d="M4 20l1.2-4.8L15.5 4.9a1.6 1.6 0 0 1 2.3 0l1.3 1.3a1.6 1.6 0 0 1 0 2.3L8.8 18.8z" /><path d="M13.5 7l3.5 3.5" /></svg>
         </button>
-        <button data-tool="arrow" data-name="Arrow" data-key="A" data-desc="Drag to point at something.">
+        <button data-tool="arrow" data-name="Arrow" data-key="A" data-desc="Drag straight or turn in any direction (down → left → down → right) — bends lock straight automatically as you draw. Switch to Curved or Elbow in the bar.">
           <svg viewBox="0 0 24 24"><path d="M5 19L19 5M10 5h9v9" /></svg>
         </button>
         <button data-tool="rect" data-name="Box" data-key="O" data-desc="Drag to draw an outline around something.">
@@ -70,6 +70,11 @@
           </label>
         </div>
         <div class="pen-opts" hidden>
+          <button type="button" id="pen-auto" class="pill-toggle" aria-pressed="true" data-name="Auto-clean" data-desc="Automatically turn rough circles, boxes, lines and turns into clean shapes when you let go. Turn off for raw freehand drawing.">Auto-clean</button>
+          <div class="seg" role="group" aria-label="Pen style">
+            <button type="button" data-pen-style="ink" aria-pressed="true" data-name="Ink" data-desc="Smooth tapered ink that responds to speed or stylus pressure.">Ink</button>
+            <button type="button" data-pen-style="steady" aria-pressed="false" data-name="Steady" data-desc="Uniform fineliner width — super crisp for mouse callouts.">Steady</button>
+          </div>
           <label data-name="Thickness" data-key="[ ]" data-desc="How thick the pen draws, for new strokes or the selected one.">
             <input type="range" id="pen-size" min="1" max="30" step="1" />
             <output id="pen-size-val"></output>
@@ -78,6 +83,13 @@
             <input type="range" id="pen-alpha" min="10" max="100" step="5" />
             <output id="pen-alpha-val"></output>
           </label>
+        </div>
+        <div class="arrow-opts" hidden>
+          <div class="seg" role="group" aria-label="Arrow style">
+            <button type="button" data-arrow-style="auto" aria-pressed="true" data-name="Auto-bend arrow" data-desc="Drag straight or turn in any direction — each bend locks straight automatically as you draw.">Auto</button>
+            <button type="button" data-arrow-style="curved" aria-pressed="false" data-name="Curved arrow" data-desc="Draws straight; drag the middle dot to bend it into a smooth curve.">Curved</button>
+            <button type="button" data-arrow-style="elbow" aria-pressed="false" data-name="Elbow arrow" data-desc="Clean 90° rounded bend — drag the middle dot to slide the corner.">Elbow</button>
+          </div>
         </div>
       </div>
       <div class="group" role="group" aria-label="Redact">

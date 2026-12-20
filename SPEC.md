@@ -488,3 +488,14 @@ Owner chose engine **A: portal + GStreamer + PulseAudio** over direct Rust (Pipe
 - **Linux can't hide our windows from a recording** (no exclude-from-capture). So the Pause/Stop card doesn't pop up at the start there (the tray icon has Pause/Stop and its dot); clicking the tray icon still shows it. Wayland gets no corner frame (it ignores window positions).
 - **Packages.** deb depends on gstreamer1.0-plugins-good/-bad and recommends -pipewire, -libav, -vaapi, -ugly; rpm recommends the Fedora equivalents. CI installs libgstreamer1.0-dev.
 - **Not yet:** the record and pause hotkeys on Wayland (the GlobalShortcuts portal binds only capture/text; use the tray), refresh rates above 60 Hz (GDK doesn't report them), the AppImage's bundled GStreamer vs the system's plugins (check on a built AppImage). Nobody here runs Linux: compiled by CI only, needs a hand-test on real Linux.
+
+## Smart drawing & auto-bend arrows (2026-12-20)
+- **Built now:**
+  - **Pen:** sub-pixel input + One Euro Filter stabilization, `Ink` vs `Steady` presets, direct `Path2D` rendering, offscreen `committed` layer + ephemeral `getPredictedEvents()` tip, and **Auto-clean on release** (toggleable in `.pen-opts`, on by default) that instantly snaps rough circles, ovals, squares, rectangles, lines, and clean multi-bend paths the split second you let go.
+  - **Arrows:** 3 modes in `.arrow-opts` — **`Auto`** (default: live freehand auto-bend while dragging + final clean pass on release: drag down → left → down → right and each turn locks crisp and straight with rounded corners and an auto-aligned arrowhead), **`Curved`** (3-handle quadratic Bézier bend), and **`Elbow`** (single 2-point rounded 90° bend).
+- **Saved for later (owner's backlog):**
+  1. Smooth ~120 ms morph animation when a rough drawing snaps into a clean geometric shape (like Microsoft Whiteboard / GoodNotes).
+  2. Compound Line + Arch beautifier (e.g. straight line → smooth circular arch over an object → straight line, in one stroke).
+  3. Auto-detect hand-drawn arrowheads in Pen mode (sketch a line/path + `>` tip and convert to a clean vector arrow).
+  4. Extra smart shapes: Triangles, Stars, Checkmarks (`✓`), and Crosses (`✕`) auto-recognized from sketches.
+  5. Smart Callout / Speech Bubble or Spotlight (dim everything except what you circle).
