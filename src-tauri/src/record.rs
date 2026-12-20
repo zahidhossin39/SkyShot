@@ -307,13 +307,28 @@ mod imp {
     /// on screen (`None`: no outline, for a whole screen, a window, or Wayland).
     type Picked = (Source, (u32, u32), Monitor, Option<(i32, i32, u32, u32)>);
 
+    /// Whether a recording should isolate a single window via WGC (`Source::Window`) rather
+    /// than capture the composited desktop (`Source::Screen`).
+    /// - Whole-screen recordings always use `Source::Screen` so fullscreen desktop/overlay
+    ///   windows (`Program Manager`, cursor overlays) never hijack them into a black video.
+    /// - When "Show Sky Shot in recordings" is on, we always use `Source::Screen` so Sky Shot's
+    ///   Settings, screenshot overlay, annotations, and toast appear on top of other windows.
+    #[cfg(windows)]
+    fn use_window_capture(clicked_window: bool, whole: bool, show_self: bool) -> bool {
+        clicked_window && !whole && !show_self
+    }
+
     #[cfg(windows)]
     fn source(app: &AppHandle, caps: &Caps, s: &settings::Settings, monitor: usize, area: (u32, u32, u32, u32), _: (u32, u32), window: bool) -> Result<Picked, String> {
         let m = xcap::Monitor::all().map_err(|e| e.to_string())?.into_iter().nth(monitor).ok_or("That monitor is gone")?;
         let origin = (m.x().map_err(|e| e.to_string())?, m.y().map_err(|e| e.to_string())?);
         let mon = caps.monitors.iter().find(|c| (c.x, c.y) == origin).copied().ok_or("Can't record this monitor")?;
-        let hwnd = if window { window_at(app, s.rec_show_self, origin, (mon.width, mon.height), area) } else { None };
         let whole = area == (0, 0, mon.width, mon.height);
+        let hwnd = if use_window_capture(window, whole, s.rec_show_self) {
+            window_at(app, s.rec_show_self, origin, (mon.width, mon.height), area)
+        } else {
+            None
+        };
         Ok(match hwnd {
             Some(h) => (Source::Window(h), recorder::window_size(h)?, mon, None),
             None => {
@@ -523,6 +538,20 @@ mod imp {
                 }
                 Err(e) => crate::log!("[record] couldn't recover {}: {e}", part.display()),
             }
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    mod tests {
+        use super::use_window_capture;
+
+        #[test]
+        fn whole_screen_and_show_self_always_use_screen_capture() {
+            assert!(use_window_capture(true, false, false), "normal clicked window uses WGC");
+            assert!(!use_window_capture(false, false, false), "dragged area uses DXGI");
+            assert!(!use_window_capture(true, true, false), "whole screen must never be hijacked by a fullscreen window");
+            assert!(!use_window_capture(true, false, true), "Show Sky Shot in recordings must use DXGI so overlays/pop-ups show");
+            assert!(!use_window_capture(true, true, true));
         }
     }
 }

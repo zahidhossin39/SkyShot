@@ -302,6 +302,7 @@ $("viewer-copy").onclick = () => {
   const cur = currentViewing();
   if (cur) void copy(cur);
 };
+$("viewer-back").onclick = () => view(null);
 $("viewer-close").onclick = () => view(null);
 viewer.addEventListener("click", (ev) => ev.target === viewer && view(null)); // click the backdrop
 

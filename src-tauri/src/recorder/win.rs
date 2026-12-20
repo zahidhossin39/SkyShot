@@ -679,15 +679,31 @@ fn remux(src: &std::path::Path, dst: &std::path::Path) -> R<()> {
         let attrs = attrs.unwrap();
         attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)?;
         let writer = MFCreateSinkWriterFromURL(&HSTRING::from(dst.as_os_str()), None, &attrs)?;
+        // Media Foundation's MP4 source enumerates multiple audio tracks in reverse order
+        // compared to the MP4 file on disk. Reverse audio streams back when adding them to
+        // the output writer so track 0 stays the Mix (followed by Mic, then PC sound).
+        let mut other_streams = Vec::new();
+        let mut audio_streams = Vec::new();
         let mut streams = 0u32;
         while let Ok(t) = reader.GetNativeMediaType(streams, 0) {
-            let s = writer.AddStream(&t)?;
-            writer.SetInputMediaType(s, &t, None)?; // same type in and out: copied, not encoded
-            reader.SetStreamSelection(streams, true)?;
+            if t.GetGUID(&MF_MT_MAJOR_TYPE).ok() == Some(MFMediaType_Audio) {
+                audio_streams.push(streams);
+            } else {
+                other_streams.push(streams);
+            }
             streams += 1;
         }
         if streams == 0 {
             return Err(windows::core::Error::new(MF_E_INVALIDSTREAMNUMBER, "nothing recorded"));
+        }
+        audio_streams.reverse();
+        let mut to_writer = vec![0u32; streams as usize];
+        for r_idx in other_streams.into_iter().chain(audio_streams) {
+            let t = reader.GetNativeMediaType(r_idx, 0)?;
+            let w_idx = writer.AddStream(&t)?;
+            writer.SetInputMediaType(w_idx, &t, None)?; // same type in and out: copied, not encoded
+            reader.SetStreamSelection(r_idx, true)?;
+            to_writer[r_idx as usize] = w_idx;
         }
         writer.BeginWriting()?;
         let (mut ended, mut wrote) = (0u32, false);
@@ -697,7 +713,7 @@ fn remux(src: &std::path::Path, dst: &std::path::Path) -> R<()> {
                 break;
             }
             if let Some(s) = sample {
-                writer.WriteSample(index, &s)?;
+                writer.WriteSample(to_writer[index as usize], &s)?;
                 wrote = true;
             }
             if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
@@ -802,4 +818,127 @@ unsafe fn write_audio(writer: &IMFSinkWriter, block: &Block) -> R<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads the peak absolute PCM sample of each audio stream in an MP4 via Media Foundation.
+    /// Note: MF's MP4 source enumerates audio streams in reverse order of the file on disk, so
+    /// a file with `[Mix, Mic, PC]` on disk reads back as `[PC, Mic, Mix]` here.
+    fn audio_stream_peaks(path: &std::path::Path) -> Vec<i16> {
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None).unwrap();
+            let mut audio_streams = Vec::new();
+            let mut idx = 0u32;
+            while let Ok(t) = reader.GetNativeMediaType(idx, 0) {
+                if t.GetGUID(&MF_MT_MAJOR_TYPE).ok() == Some(MFMediaType_Audio) {
+                    let pcm = audio_type(&MFAudioFormat_PCM).unwrap();
+                    reader.SetCurrentMediaType(idx, None, &pcm).unwrap();
+                    reader.SetStreamSelection(idx, true).unwrap();
+                    audio_streams.push(idx);
+                } else {
+                    let _ = reader.SetStreamSelection(idx, false);
+                }
+                idx += 1;
+            }
+            let mut peaks = vec![0i16; audio_streams.len()];
+            let mut ended = 0usize;
+            while ended < audio_streams.len() {
+                let (mut s_idx, mut flags, mut sample) = (0u32, 0u32, None);
+                if reader.ReadSample(MF_SOURCE_READER_ANY_STREAM.0 as u32, 0, Some(&mut s_idx), Some(&mut flags), None, Some(&mut sample)).is_err() {
+                    break;
+                }
+                if let Some(pos) = audio_streams.iter().position(|&x| x == s_idx)
+                    && let Some(s) = sample
+                    && let Ok(buf) = s.ConvertToContiguousBuffer()
+                {
+                    let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+                    if buf.Lock(&mut ptr, None, Some(&mut len)).is_ok() {
+                        let bytes = std::slice::from_raw_parts(ptr, len as usize);
+                        for &chunk in bytes.as_chunks::<2>().0 {
+                            let v = i16::from_le_bytes(chunk).saturating_abs();
+                            if v > peaks[pos] {
+                                peaks[pos] = v;
+                            }
+                        }
+                        let _ = buf.Unlock();
+                    }
+                }
+                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+                    ended += 1;
+                }
+            }
+            peaks
+        }
+    }
+
+    #[test]
+    fn remux_preserves_audio_track_order_mix_first() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let _mf = Mf::start().unwrap();
+        let dir = std::env::temp_dir().join(format!("skyshot-audio-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let part = dir.join("test.part.mp4");
+        let final_mp4 = dir.join("test.mp4");
+
+        let plan = Plan {
+            encoder: Encoder { name: "sw".into(), codec: Codec::H264, hardware: false, max_width: 1920, max_height: 1080 },
+            width: 320,
+            height: 240,
+            fps: 30,
+            bitrate: 1_000_000,
+        };
+        let (device, _ctx) = unsafe { d3d_device(None) }.unwrap();
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: 320,
+            Height: 240,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..Default::default()
+        };
+        let mut tex = None;
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.unwrap();
+        let tex = tex.unwrap();
+
+        let w = unsafe { writer(&device, &plan, (320, 240), 3, &part) }.unwrap();
+        // Write 15 video frames (0.5 s)
+        for n in 0..15i64 {
+            let t0 = n * 10_000_000 / 30;
+            let t1 = (n + 1) * 10_000_000 / 30;
+            unsafe { write(&w, &tex, t0, t1 - t0) }.unwrap();
+        }
+        // Write 0.5 s of audio: track 0 (mix) = loud 0.6, track 1 (mic) = quiet 0.15, track 2 (pc) = silent 0.0
+        let frames = (RATE / 2) as usize;
+        let sine = |amp: f32| -> Vec<f32> {
+            (0..frames)
+                .flat_map(|i| {
+                    let s = (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * amp;
+                    [s, s]
+                })
+                .collect()
+        };
+        let block = Block { start: 0, frames, tracks: vec![sine(0.6), sine(0.15), vec![0.0; frames * 2]] };
+        unsafe { write_audio(&w, &block) }.unwrap();
+        unsafe { w.Finalize() }.unwrap();
+        drop(w);
+
+        let part_peaks = audio_stream_peaks(&part);
+        remux(&part, &final_mp4).unwrap();
+        let final_peaks = audio_stream_peaks(&final_mp4);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Both part and final have [Mix, Mic, PC] on disk, so MF reads both as [PC, Mic, Mix].
+        assert_eq!(part_peaks.len(), 3);
+        assert_eq!(final_peaks.len(), 3);
+        assert!(final_peaks[0] < 500, "on-disk track 2 (PC sound) must be silent, got {final_peaks:?} (part={part_peaks:?})");
+        assert!(final_peaks[1] > 2_000 && final_peaks[1] < final_peaks[2], "on-disk track 1 (Mic) must be medium, got {final_peaks:?}");
+        assert!(final_peaks[2] > 10_000, "on-disk track 0 (Mix) must be loud, got {final_peaks:?}");
+    }
 }

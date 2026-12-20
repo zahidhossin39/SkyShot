@@ -513,6 +513,13 @@
   padding: 0;
 }
 
+#viewer-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 0 10px;
+}
+
 .viewer-bar button svg {
   width: 20px;
   height: 20px;
