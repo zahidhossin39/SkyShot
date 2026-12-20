@@ -219,7 +219,9 @@ fn place(win: &WebviewWindow, b: &Screen) {
 /// image px, clipped to the monitor), top-most first, so hovering can outline one.
 fn send_windows(app: &AppHandle, monitors: &[Screen]) {
     let t = Instant::now();
-    let wins = screens::windows(); // z-order, top-most first
+    let include_self = app.state::<AppState>().settings.lock().unwrap().rec_show_self;
+    let exclude = if include_self { screens::helper_window_ids(app) } else { Vec::new() };
+    let wins = screens::windows(include_self, &exclude); // z-order, top-most first
     let state = app.state::<AppState>();
     if state.session.lock().unwrap().is_none() {
         return;

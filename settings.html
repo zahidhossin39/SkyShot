@@ -280,6 +280,14 @@
               </span>
               <input type="checkbox" role="switch" class="switch" id="rec-cfr" />
             </label>
+            <label class="row">
+              <span class="row-text grow">
+                <span class="label">Show Sky Shot in recordings <button class="info" type="button" aria-expanded="false" aria-controls="info-rec-self" aria-label="What is this?" title="What is this?"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5M12 7.6v.1" /></svg></button></span>
+                <span class="hint">Include Sky Shot’s own windows, notification card, and recording frame. Off by default.</span>
+                <span class="info-text" id="info-rec-self" hidden>Turn this on when making a demo or tutorial about Sky Shot itself. Its settings window, notification card, and area recording frame become visible in recordings, and you can snap to or record its windows directly. Leave it off for normal use so Sky Shot’s pop-ups stay hidden from your screenshots and videos.</span>
+              </span>
+              <input type="checkbox" role="switch" class="switch" id="rec-show-self" />
+            </label>
           </div>
           <p class="hint">Videos are saved in the folder set under Saving, and show up in the Gallery.</p>
         </div>
@@ -400,6 +408,7 @@
         <button id="viewer-next" class="icon" title="Next (→)" aria-label="Next">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6" /></svg>
         </button>
+        <button id="viewer-rename" hidden>Rename</button>
         <button id="viewer-copy" class="filled">Copy</button>
         <button id="viewer-close" class="icon" title="Close (Esc)" aria-label="Close">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>

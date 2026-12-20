@@ -203,7 +203,8 @@ body {
 }
 #stop,
 #open,
-#pause {
+#pause,
+#rename-save {
   align-self: center;
   height: 32px;
   padding: 0 14px;
@@ -213,8 +214,68 @@ body {
 }
 #stop:hover,
 #open:hover,
-#pause:hover {
+#pause:hover,
+#rename-save:hover {
   background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 10%, var(--md-sys-color-secondary-container));
+}
+#rename {
+  display: grid;
+  place-items: center;
+  align-self: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  margin-top: 12px;
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+#rename:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 10%, var(--md-sys-color-secondary-container));
+}
+#rename svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#rename-save {
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+#rename-save:hover {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary) 12%, var(--md-sys-color-primary));
+}
+#rename-form {
+  margin-top: 2px;
+}
+#rename-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+  user-select: text;
+}
+#rename-err {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 13px;
+  color: var(--md-sys-color-error);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#card.renaming {
+  cursor: default;
 }
 /* While recording, Stop is the main action: the recording colour. */
 #card[data-kind="recording"] #stop {

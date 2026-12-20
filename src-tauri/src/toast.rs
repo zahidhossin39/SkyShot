@@ -12,7 +12,7 @@ pub const LABEL: &str = "toast";
 /// macOS: sharingType none). Linux has no such flag, so the live card would be stitched in.
 pub const HIDDEN_FROM_CAPTURE: bool = cfg!(any(windows, target_os = "macos"));
 /// Card size in logical px, plus room for its shadow (the page draws the card inset by 12 px).
-const WIN_W: f64 = 384.0;
+const WIN_W: f64 = 424.0;
 const WIN_H: f64 = 112.0;
 /// Gap from the work area's edge (above the taskbar), logical px.
 const MARGIN: f64 = 12.0;
@@ -34,13 +34,32 @@ pub struct Toast {
     pub paused: bool,
     /// Done card for a video: clicking it shows the file in its folder (not History).
     pub reveal: bool,
+    /// Done card for a video: its current filename without `.mp4`, enabling the Rename button.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video_name: Option<String>,
+    /// Done card for a video: open the name box immediately (no auto-hide until confirmed/closed).
+    pub ask_name: bool,
     /// Only refreshes a card already on screen (the recording timer); never brings one back.
     pub refresh: bool,
+}
+
+/// Whether the card is invisible to screen capture right now (Windows: WDA_EXCLUDEFROMCAPTURE,
+/// macOS: sharingType none; off when the user enables "Show Sky Shot in recordings").
+pub fn hidden_from_capture(app: &AppHandle) -> bool {
+    HIDDEN_FROM_CAPTURE && !app.state::<crate::state::AppState>().settings.lock().unwrap().rec_show_self
+}
+
+/// Update whether the notification card is visible to screen capture and recordings.
+pub fn set_capture_visible(app: &AppHandle, visible: bool) {
+    if let Some(win) = window(app) {
+        let _ = win.set_content_protected(!visible);
+    }
 }
 
 /// Pre-create the hidden window (setup runs on the main thread; building windows from other
 /// threads or sync commands deadlocks WebView2).
 pub fn create(app: &AppHandle) {
+    let show_self = app.state::<crate::state::AppState>().settings.lock().unwrap().rec_show_self;
     let built = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("toast.html".into()))
         .title("Sky Shot")
         .inner_size(WIN_W, WIN_H)
@@ -54,7 +73,7 @@ pub fn create(app: &AppHandle) {
         .minimizable(false)
         .focused(false) // never take focus from what the user is doing
         .focusable(false)
-        .content_protected(true) // invisible to screenshots and to our own scrolling capture
+        .content_protected(!show_self) // invisible unless "Show Sky Shot in recordings" is on
         .visible(false)
         .build();
     if let Err(e) = built {
@@ -106,7 +125,18 @@ pub fn update(app: &AppHandle, toast: Toast) {
 
 pub fn hide(app: &AppHandle) {
     if let Some(win) = window(app) {
+        let _ = win.set_focusable(false);
         let _ = win.hide();
+    }
+}
+
+/// Temporarily allow keyboard focus on the toast while the user renames a saved video.
+pub fn set_focusable(app: &AppHandle, focusable: bool) {
+    if let Some(win) = window(app) {
+        let _ = win.set_focusable(focusable);
+        if focusable {
+            let _ = win.set_focus();
+        }
     }
 }
 

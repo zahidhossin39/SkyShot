@@ -39,6 +39,9 @@ pub struct Settings {
     /// Repeat the last frame while nothing changes, so editors (Premiere, Resolve) stay in
     /// sync. Off = lighter and smaller files, fine for players and YouTube.
     pub rec_constant_fps: bool,
+    /// Include Sky Shot's own windows, notification card, and area frame in captures and
+    /// recordings (for tutorials/demos of the app). Off by default so pop-ups stay hidden.
+    pub rec_show_self: bool,
     /// Linux/Wayland: the desktop's token for the screen it let us record, so its "share your
     /// screen" dialog shows only the first time.
     pub rec_portal_token: String,
@@ -113,6 +116,7 @@ impl Default for Settings {
             rec_system_audio: true,
             rec_cursor: true,
             rec_constant_fps: true,
+            rec_show_self: false,
             rec_portal_token: String::new(),
         }
     }
@@ -248,6 +252,9 @@ mod tests {
     fn defaults_are_short_and_valid() {
         assert_eq!(default_hotkeys(false, true), ("PrintScreen", "Ctrl+PrintScreen"));
         assert_eq!(default_hotkeys(false, false), ("Ctrl+PrintScreen", "Ctrl+Shift+PrintScreen"));
+        assert!(!Settings::default().rec_show_self, "Sky Shot stays hidden from captures by default");
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(!old.rec_show_self, "existing settings.json without recShowSelf keeps it off");
         for (mac, free) in [(true, false), (false, true), (false, false)] {
             let (a, b) = default_hotkeys(mac, free);
             assert_ne!(crate::hotkeys::parse(a).ok(), crate::hotkeys::parse(b).ok());

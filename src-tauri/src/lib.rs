@@ -419,7 +419,7 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
     scroll::ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
     scroll::STOP.store(false, std::sync::atomic::Ordering::SeqCst);
     scroll::watch_esc();
-    if toast::HIDDEN_FROM_CAPTURE {
+    if toast::hidden_from_capture(&app) {
         toast::progress(&app, "Scrolling capture", "Starting…", true);
     }
     std::thread::spawn(move || {
@@ -442,7 +442,7 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
             let step = |n| {
                 frames.set(frames.get() + 1);
                 let f = frames.get();
-                if toast::HIDDEN_FROM_CAPTURE {
+                if toast::hidden_from_capture(&app) {
                     toast::progress(&app, "Scrolling capture", &format!("Frame {f} · Esc or Stop to finish"), true);
                 }
                 input.step(cx, cy, n)
@@ -555,6 +555,15 @@ fn history_delete(app: AppHandle, window: WebviewWindow, id: String) -> Result<(
 }
 
 #[tauri::command]
+fn history_rename(app: AppHandle, window: WebviewWindow, id: String, name: String) -> Result<String, String> {
+    require_window(&window, &[WindowRole::Settings])?;
+    let (old_path, new_path) = history::rename_video(&app, &id, &name)?;
+    record::update_last_path(&old_path, &new_path);
+    gallery_changed(&app);
+    Ok(new_path.display().to_string())
+}
+
+#[tauri::command]
 async fn history_copy(app: AppHandle, window: WebviewWindow, id: String) -> Result<(), String> {
     require_window(&window, &[WindowRole::Settings])?;
     if let Some(video) = history::video_path(&app, &id)? {
@@ -591,6 +600,14 @@ async fn open_gallery_window(app: AppHandle, window: WebviewWindow) -> Result<()
 fn toast_hide(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     require_window(&window, &[WindowRole::Toast])?;
     toast::hide(&app);
+    Ok(())
+}
+
+/// Allow keyboard focus briefly while renaming a saved video on the toast card.
+#[tauri::command]
+fn toast_set_focusable(app: AppHandle, window: WebviewWindow, focusable: bool) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Toast])?;
+    toast::set_focusable(&app, focusable);
     Ok(())
 }
 
@@ -647,6 +664,13 @@ fn record_reveal(window: WebviewWindow) -> Result<(), String> {
     record::reveal_last()
 }
 
+/// Rename the just-saved recording from the "Recording saved" card.
+#[tauri::command]
+fn record_rename(app: AppHandle, window: WebviewWindow, name: String) -> Result<String, String> {
+    require_window(&window, &[WindowRole::Toast])?;
+    record::rename_last(&app, &name)
+}
+
 /// What this PC can record (encoder, sizes, frame rates). Async: the first call loads every
 /// video encoder once.
 #[tauri::command]
@@ -665,6 +689,7 @@ struct RecordingSettings {
     system_audio: bool,
     cursor: bool,
     constant_fps: bool,
+    show_self: bool,
 }
 
 #[tauri::command]
@@ -681,7 +706,11 @@ fn set_recording(app: AppHandle, window: WebviewWindow, r: RecordingSettings) ->
         s.rec_system_audio = r.system_audio;
         s.rec_cursor = r.cursor;
         s.rec_constant_fps = r.constant_fps;
+        s.rec_show_self = r.show_self;
     })?;
+    // Apply immediately so the user doesn't need to restart Sky Shot (even mid-recording).
+    toast::set_capture_visible(&app, r.show_self);
+    record::set_frame_capture_visible(&app, r.show_self);
     Ok(settings_view(&app))
 }
 
@@ -745,6 +774,7 @@ struct SettingsView {
     rec_system_audio: bool,
     rec_cursor: bool,
     rec_constant_fps: bool,
+    rec_show_self: bool,
 }
 
 fn settings_view(app: &AppHandle) -> SettingsView {
@@ -780,6 +810,7 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         rec_system_audio: s.rec_system_audio,
         rec_cursor: s.rec_cursor,
         rec_constant_fps: s.rec_constant_fps,
+        rec_show_self: s.rec_show_self,
         hotkey_record: s.hotkey_record,
         hotkey_capture: s.hotkey_capture,
         hotkey_text: s.hotkey_text,
@@ -1355,15 +1386,18 @@ pub fn run() {
             history_list,
             history_star,
             history_delete,
+            history_rename,
             history_copy,
             history_reveal,
             open_gallery_window,
             toast_hide,
+            toast_set_focusable,
             scroll_stop,
             record_start,
             record_pause,
             record_stop,
             record_reveal,
+            record_rename,
             record_caps,
             set_recording,
             pick_rec_dir,

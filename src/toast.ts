@@ -16,6 +16,10 @@ type Toast = {
   paused: boolean;
   /** Done card for a video: click shows it in its folder instead of opening History. */
   reveal: boolean;
+  /** Done card for a video: current filename without `.mp4`, enabling the Rename button. */
+  videoName?: string;
+  /** Done card for a video: open the name box right away (stays up until saved or dismissed). */
+  askName?: boolean;
   /** Timer tick: update a card that's showing, never bring one back. */
   refresh: boolean;
 };
@@ -28,14 +32,22 @@ const thumb = $<HTMLImageElement>("thumb");
 const stop = $<HTMLButtonElement>("stop");
 const open = $<HTMLButtonElement>("open");
 const pause = $<HTMLButtonElement>("pause");
+const renameBtn = $<HTMLButtonElement>("rename");
+const renameSave = $<HTMLButtonElement>("rename-save");
+const renameForm = $<HTMLFormElement>("rename-form");
+const renameInput = $<HTMLInputElement>("rename-input");
+const renameErr = $("rename-err");
 
 /** How long each kind stays up, ms. */
 const STAY_MS: Record<Toast["kind"], number> = { progress: 0, recording: 3500, done: 5000, info: 4500, error: 8000 };
 
 let timer = 0;
 let hovered = false;
+let renaming = false;
+let toastGen = 0;
 let kind: Toast["kind"] = "info";
 let reveal = false;
+let videoName = "";
 
 function syncTheme() {
   let t: string | null = null;
@@ -52,12 +64,80 @@ window.addEventListener("storage", (e) => {
 function schedule() {
   clearTimeout(timer);
   const ms = STAY_MS[kind];
-  if (ms && !hovered) timer = window.setTimeout(leave, ms);
+  if (ms && !hovered && !renaming) timer = window.setTimeout(leave, ms);
+}
+
+function exitRename() {
+  if (!renaming) return;
+  renaming = false;
+  card.classList.remove("renaming");
+  renameForm.hidden = true;
+  renameSave.hidden = true;
+  renameErr.hidden = true;
+  renameErr.textContent = "";
+  body.hidden = false;
+  open.hidden = kind !== "done";
+  renameBtn.hidden = !(kind === "done" && reveal && videoName);
+  void invoke("toast_set_focusable", { focusable: false }).catch(() => {});
+  schedule();
+}
+
+function startRename() {
+  if (!videoName || renaming) return;
+  renaming = true;
+  clearTimeout(timer);
+  card.classList.add("renaming");
+  body.hidden = true;
+  open.hidden = true;
+  renameBtn.hidden = true;
+  renameForm.hidden = false;
+  renameSave.hidden = false;
+  renameErr.hidden = true;
+  renameInput.value = videoName;
+  void invoke("toast_set_focusable", { focusable: true })
+    .catch(() => {})
+    .finally(() => {
+      renameInput.focus();
+      renameInput.select();
+    });
+}
+
+async function submitRename() {
+  const next = renameInput.value.trim();
+  if (!next) {
+    renameErr.textContent = "Enter a name for the video.";
+    renameErr.hidden = false;
+    renameInput.focus();
+    return;
+  }
+  if (next === videoName) {
+    title.textContent = `Saved as ${videoName}.mp4`;
+    exitRename();
+    return;
+  }
+  const gen = toastGen;
+  renameSave.disabled = true;
+  try {
+    const saved = await invoke<string>("record_rename", { name: next });
+    if (gen !== toastGen) return; // a newer toast took over while renaming
+    videoName = saved;
+    title.textContent = `Saved as ${saved}.mp4`;
+    exitRename();
+  } catch (err) {
+    if (gen !== toastGen) return;
+    renameErr.textContent = String(err);
+    renameErr.hidden = false;
+    renameInput.focus();
+  } finally {
+    if (gen === toastGen) renameSave.disabled = false;
+  }
 }
 
 /** Fade out, then hide the window. A timer, not animationend: that event never comes when the
  *  page isn't painting, and the window would stay up, invisible but catching clicks. */
 function leave() {
+  toastGen++;
+  exitRename();
   clearTimeout(timer);
   card.classList.add("leaving");
   timer = window.setTimeout(() => {
@@ -72,10 +152,15 @@ function show(t: Toast) {
   syncTheme();
   const fresh = card.hidden || card.classList.contains("leaving");
   if (t.refresh && (fresh || kind !== t.kind)) return;
+  if (!t.refresh) {
+    toastGen++;
+    exitRename();
+  }
   card.classList.remove("leaving");
   const wasStopping = kind === t.kind && stop.disabled;
   kind = t.kind;
   reveal = t.reveal;
+  if (!t.refresh) videoName = t.videoName ?? "";
   card.dataset.kind = t.kind;
   card.toggleAttribute("data-paused", t.kind === "recording" && t.paused);
   title.textContent = t.title;
@@ -91,8 +176,9 @@ function show(t: Toast) {
   }
   pause.hidden = t.kind !== "recording";
   pause.textContent = t.paused ? "Resume" : "Pause";
-  open.hidden = t.kind !== "done";
+  open.hidden = t.kind !== "done" || renaming;
   open.textContent = t.reveal ? "Show" : "Open";
+  renameBtn.hidden = !(t.kind === "done" && t.reveal && videoName) || renaming;
   if (fresh) {
     card.hidden = false;
     // Restart the entrance animation for a card that was gone.
@@ -101,7 +187,10 @@ function show(t: Toast) {
     card.style.animation = "";
   }
   // A tick keeps the countdown going; it doesn't restart it.
-  if (!t.refresh) schedule();
+  if (!t.refresh) {
+    if (t.kind === "done" && t.askName && videoName) startRename();
+    else schedule();
+  }
 }
 
 card.addEventListener("mouseenter", () => {
@@ -126,6 +215,26 @@ pause.addEventListener("click", (e) => {
   e.stopPropagation();
   void invoke("record_pause");
 });
+renameBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  startRename();
+});
+renameSave.addEventListener("click", (e) => {
+  e.stopPropagation();
+  void submitRename();
+});
+renameForm.addEventListener("click", (e) => e.stopPropagation());
+renameForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  void submitRename();
+});
+renameInput.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    exitRename();
+  }
+});
 const openHistory = () => {
   // A video's card shows the file in its folder; a screenshot's opens History.
   void invoke(reveal ? "record_reveal" : "open_gallery_window");
@@ -136,7 +245,7 @@ open.addEventListener("click", (e) => {
   openHistory();
 });
 card.addEventListener("click", () => {
-  if (kind === "done") openHistory();
+  if (kind === "done" && !renaming) openHistory();
 });
 
 void listen<Toast>("toast", (e) => show(e.payload));

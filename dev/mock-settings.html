@@ -17,7 +17,7 @@
         saveDirIsDefault: true, autostart: true, historyDays: 30, aiProvider: "claude", aiKeyHint: "",
         tapKey: "", tapSupported: true, tapAllowed: true,
         hotkeyRecord: "Ctrl+Alt+KeyR", recordActive: true, recDir: "C:/Users/me/Videos/Sky Shot",
-        recFps: 0, recQuality: "Standard", recMaxHeight: 0, recMic: true, recSystemAudio: true, recCursor: true, recConstantFps: true,
+        recFps: 0, recQuality: "Standard", recMaxHeight: 0, recMic: true, recSystemAudio: true, recCursor: true, recConstantFps: true, recShowSelf: false,
       };
       // What record_caps returns: the owner's laptop as probed (Intel UHD 620). window.__caps overrides.
       window.__caps = {
@@ -58,9 +58,17 @@
           if (cmd === "record_caps") return window.__caps;
           if (cmd === "history_list") return { entries: window.__entries };
           if (cmd === "history_delete") return void (window.__entries = window.__entries.filter((e) => e.id !== args.id));
+          if (cmd === "history_rename") {
+            const e = window.__entries.find((x) => x.id === args.id);
+            if (!e || !e.video) throw "not a recording";
+            const stem = args.name.trim().replace(/\.mp4$/i, "");
+            if (!stem) throw "Enter a name for the video.";
+            e.video = e.video.replace(/[^\\/]+$/, `${stem}.mp4`);
+            return e.video;
+          }
           if (cmd === "set_recording") {
             const r = args.r;
-            return Object.assign(view, { recFps: r.fps, recQuality: r.quality, recMaxHeight: r.maxHeight, recMic: r.mic, recSystemAudio: r.systemAudio, recCursor: r.cursor, recConstantFps: r.constantFps });
+            return Object.assign(view, { recFps: r.fps, recQuality: r.quality, recMaxHeight: r.maxHeight, recMic: r.mic, recSystemAudio: r.systemAudio, recCursor: r.cursor, recConstantFps: r.constantFps, recShowSelf: r.showSelf });
           }
           return null;
         },

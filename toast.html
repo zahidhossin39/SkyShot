@@ -20,10 +20,18 @@
         <div id="app"><span>Sky Shot</span></div>
         <div id="title"></div>
         <div id="body"></div>
+        <form id="rename-form" hidden>
+          <input id="rename-input" type="text" autocomplete="off" spellcheck="false" aria-label="Video name" />
+          <div id="rename-err" role="alert" hidden></div>
+        </form>
       </div>
       <div id="actions">
         <button id="pause" type="button" hidden>Pause</button>
         <button id="stop" type="button" hidden>Stop</button>
+        <button id="rename" type="button" aria-label="Rename video" title="Rename video" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4l10.5-10.5a1.5 1.5 0 0 0 0-2.1l-1.9-1.9a1.5 1.5 0 0 0-2.1 0L4 16v4zM13.5 6.5l4 4" /></svg>
+        </button>
+        <button id="rename-save" type="button" hidden>Save</button>
         <button id="open" type="button" hidden>Open</button>
         <button id="close" type="button" aria-label="Dismiss" title="Dismiss">×</button>
       </div>

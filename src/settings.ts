@@ -37,6 +37,7 @@ type SettingsView = {
   recSystemAudio: boolean;
   recCursor: boolean;
   recConstantFps: boolean;
+  recShowSelf: boolean;
 };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -403,6 +404,7 @@ function renderRecording(v: SettingsView) {
   $<HTMLInputElement>("rec-sound").checked = v.recSystemAudio;
   $<HTMLInputElement>("rec-cursor").checked = v.recCursor;
   $<HTMLInputElement>("rec-cfr").checked = v.recConstantFps;
+  $<HTMLInputElement>("rec-show-self").checked = v.recShowSelf;
   $<HTMLSelectElement>("rec-quality").value = v.recQuality;
   if (!caps) return;
   const [sw, sh, hz] = caps.screen;
@@ -456,6 +458,7 @@ async function saveRecording() {
           systemAudio: $<HTMLInputElement>("rec-sound").checked,
           cursor: $<HTMLInputElement>("rec-cursor").checked,
           constantFps: $<HTMLInputElement>("rec-cfr").checked,
+          showSelf: $<HTMLInputElement>("rec-show-self").checked,
         },
       }),
     );
@@ -465,7 +468,7 @@ async function saveRecording() {
     if (current) renderRecording(current);
   }
 }
-for (const id of ["rec-height", "rec-fps", "rec-quality", "rec-mic", "rec-sound", "rec-cursor", "rec-cfr"]) {
+for (const id of ["rec-height", "rec-fps", "rec-quality", "rec-mic", "rec-sound", "rec-cursor", "rec-cfr", "rec-show-self"]) {
   $(id).addEventListener("change", () => void saveRecording());
 }
 $("open-rec-dir").addEventListener("click", () => {

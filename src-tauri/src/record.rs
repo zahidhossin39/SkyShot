@@ -74,8 +74,16 @@ mod imp {
     /// The frame window is this much bigger than the area on each side (physical px).
     const FRAME_PAD: i32 = 3;
 
+    /// Update whether the area recording frame is visible to screen capture and recordings.
+    pub fn set_frame_capture_visible(app: &AppHandle, visible: bool) {
+        if let Some(w) = app.get_webview_window(FRAME) {
+            let _ = w.set_content_protected(!visible);
+        }
+    }
+
     /// Pre-created hidden, like the notification card (windows are built on the main thread).
     pub fn create_frame(app: &AppHandle) {
+        let show_self = app.state::<AppState>().settings.lock().unwrap().rec_show_self;
         let built = tauri::WebviewWindowBuilder::new(app, FRAME, tauri::WebviewUrl::App("recframe.html".into()))
             .title("Sky Shot recording frame")
             .decorations(false)
@@ -86,7 +94,7 @@ mod imp {
             .resizable(false)
             .focused(false)
             .focusable(false)
-            .content_protected(true)
+            .content_protected(!show_self)
             .visible(false)
             .build();
         match built {
@@ -191,10 +199,12 @@ mod imp {
     /// The window the user clicked in the capture screen: the top-most one whose rect (clipped
     /// to the monitor, as the overlay showed it) is exactly the selection.
     #[cfg(windows)]
-    fn window_at(origin: (i32, i32), (mw, mh): (u32, u32), area: (u32, u32, u32, u32)) -> Option<isize> {
+    fn window_at(app: &AppHandle, include_self: bool, origin: (i32, i32), (mw, mh): (u32, u32), area: (u32, u32, u32, u32)) -> Option<isize> {
         let me = std::process::id();
+        let exclude = if include_self { crate::screens::helper_window_ids(app) } else { Vec::new() };
         xcap::Window::all().ok()?.into_iter().find_map(|w| {
-            if w.pid().ok()? == me || w.is_minimized().ok()? {
+            let id = w.id().ok()?;
+            if !crate::screens::window_included(w.pid().ok()?, me, w.is_minimized().ok()?, id, include_self, &exclude) {
                 return None;
             }
             let (l, t) = (w.x().ok()?, w.y().ok()?);
@@ -202,7 +212,7 @@ mod imp {
             let (l, t) = (l.max(origin.0), t.max(origin.1));
             let (r, b) = (r.min(origin.0 + mw as i32), b.min(origin.1 + mh as i32));
             let rect = ((l - origin.0) as u32, (t - origin.1) as u32, (r - l).max(0) as u32, (b - t).max(0) as u32);
-            (rect == area).then(|| w.id().ok().map(|id| id as isize)).flatten()
+            (rect == area).then_some(id as isize)
         })
     }
 
@@ -268,7 +278,7 @@ mod imp {
         }
         // Linux can't hide our windows from the recording: the card would be in the first
         // seconds of the video. The tray icon has Pause / Stop, and clicking it shows the card.
-        if cfg!(windows) {
+        if cfg!(windows) || s.rec_show_self {
             show_bar(app, false);
         } else {
             show_bar(app, true);
@@ -298,11 +308,11 @@ mod imp {
     type Picked = (Source, (u32, u32), Monitor, Option<(i32, i32, u32, u32)>);
 
     #[cfg(windows)]
-    fn source(_: &AppHandle, caps: &Caps, _: &settings::Settings, monitor: usize, area: (u32, u32, u32, u32), _: (u32, u32), window: bool) -> Result<Picked, String> {
+    fn source(app: &AppHandle, caps: &Caps, s: &settings::Settings, monitor: usize, area: (u32, u32, u32, u32), _: (u32, u32), window: bool) -> Result<Picked, String> {
         let m = xcap::Monitor::all().map_err(|e| e.to_string())?.into_iter().nth(monitor).ok_or("That monitor is gone")?;
         let origin = (m.x().map_err(|e| e.to_string())?, m.y().map_err(|e| e.to_string())?);
         let mon = caps.monitors.iter().find(|c| (c.x, c.y) == origin).copied().ok_or("Can't record this monitor")?;
-        let hwnd = if window { window_at(origin, (mon.width, mon.height), area) } else { None };
+        let hwnd = if window { window_at(app, s.rec_show_self, origin, (mon.width, mon.height), area) } else { None };
         let whole = area == (0, 0, mon.width, mon.height);
         Ok(match hwnd {
             Some(h) => (Source::Window(h), recorder::window_size(h)?, mon, None),
@@ -402,14 +412,29 @@ mod imp {
                     let mb = std::fs::metadata(&path).map(|m| m.len() as f64 / 1e6).unwrap_or(0.0);
                     let copied = crate::output::copy_files(&[&path]).is_ok();
                     *LAST.lock().unwrap() = Some(path.clone());
+                    let video_name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
                     let body = format!("{} · {mb:.0} MB{} · click to show it", clock(length), if copied { " · copied" } else { "" });
                     let end = end_frame(&app, monitor, area);
                     let card = end.as_ref().and_then(|i| toast::thumb(i.as_raw(), i.width(), i.height()));
-                    toast::show(&app, toast::Toast { kind: "done", title: "Recording saved".into(), body, thumb: card, reveal: true, ..Default::default() });
+                    // Record in Gallery index BEFORE showing the auto-opened rename prompt,
+                    // so an immediate Save/Enter updates the entry instead of orphaning it.
                     match crate::history::add_video(&app, &path, length.as_secs_f64(), (area.2, area.3), end.as_ref()) {
                         Ok(()) => crate::gallery_changed(&app),
                         Err(e) => crate::log!("[history] recording not added: {e}"),
                     }
+                    toast::show(
+                        &app,
+                        toast::Toast {
+                            kind: "done",
+                            title: "Recording saved".into(),
+                            body,
+                            thumb: card,
+                            reveal: true,
+                            video_name,
+                            ask_name: true,
+                            ..Default::default()
+                        },
+                    );
                 }
                 Err(e) => {
                     crate::log!("[record] failed: {e}");
@@ -443,6 +468,28 @@ mod imp {
         crate::os::reveal(&path)
     }
 
+    /// Rename the most recently saved video from the done card, keeping Gallery and clipboard in sync.
+    pub fn rename_last(app: &AppHandle, new_name: &str) -> Result<String, String> {
+        let old = LAST.lock().unwrap().clone().ok_or("No recording yet")?;
+        if !old.exists() {
+            return Err("Video file is missing.".into());
+        }
+        let new_path = crate::history::rename_video_file(&old, new_name)?;
+        *LAST.lock().unwrap() = Some(new_path.clone());
+        crate::history::update_video_path(app, &old, &new_path);
+        let _ = crate::output::copy_files(&[&new_path]);
+        crate::gallery_changed(app);
+        Ok(new_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default())
+    }
+
+    /// Keep `LAST` pointing to the new path when the user renames the latest video in the Gallery.
+    pub fn update_last_path(old: &std::path::Path, new: &std::path::Path) {
+        let mut last = LAST.lock().unwrap();
+        if last.as_deref() == Some(old) {
+            *last = Some(new.to_path_buf());
+        }
+    }
+
     /// Recordings that never finished (Sky Shot or the PC stopped mid-recording) are saved up
     /// to their last complete 2 seconds. Runs once at startup, in the background.
     pub fn recover_leftovers(app: &AppHandle) {
@@ -460,6 +507,7 @@ mod imp {
             match recorder::recover(&part) {
                 Ok(path) => {
                     crate::log!("[record] recovered {}", path.display());
+                    let video_name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
                     *LAST.lock().unwrap() = Some(path);
                     toast::show(
                         app,
@@ -468,6 +516,7 @@ mod imp {
                             title: "Recording recovered".into(),
                             body: "It was cut off when Sky Shot or the PC stopped; saved up to its last seconds. Click to show it.".into(),
                             reveal: true,
+                            video_name,
                             ..Default::default()
                         },
                     );
@@ -499,10 +548,15 @@ mod other {
     pub fn toggle_pause(_: &AppHandle) {}
     pub fn show_controls(_: &AppHandle) {}
     pub fn create_frame(_: &AppHandle) {}
+    pub fn set_frame_capture_visible(_: &AppHandle, _: bool) {}
     pub fn stop(_: &AppHandle) {}
     pub fn finish_now() {}
     pub fn reveal_last() -> Result<(), String> {
         Err(NOT_YET.into())
     }
+    pub fn rename_last(_: &AppHandle, _: &str) -> Result<String, String> {
+        Err(NOT_YET.into())
+    }
+    pub fn update_last_path(_: &std::path::Path, _: &std::path::Path) {}
     pub fn recover_leftovers(_: &AppHandle) {}
 }

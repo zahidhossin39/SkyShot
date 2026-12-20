@@ -186,6 +186,81 @@ pub fn set_star(app: &AppHandle, id: &str, starred: bool) -> Result<(), String> 
     store(app, &entries)
 }
 
+/// Clean and validate a user-entered video name (without the `.mp4` extension).
+pub fn sanitize_video_stem(input: &str) -> Result<String, String> {
+    let mut name = input.trim();
+    if name.len() >= 4 && name.as_bytes()[name.len() - 4..].eq_ignore_ascii_case(b".mp4") {
+        name = name[..name.len() - 4].trim();
+    }
+    let name = name.trim_end_matches(['.', ' ']);
+    if name.is_empty() || name == "." || name == ".." {
+        return Err("Enter a name for the video.".into());
+    }
+    if name.chars().count() > 120 {
+        return Err("Keep the name under 120 characters.".into());
+    }
+    if name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')) {
+        return Err("Avoid symbols like / \\ : * ? \" < > |".into());
+    }
+    let upper = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.as_bytes()[3].is_ascii_digit()
+            && upper.as_bytes()[3] != b'0')
+    {
+        return Err("That name is reserved by Windows.".into());
+    }
+    Ok(name.to_string())
+}
+
+/// Rename a video MP4 on disk within the same folder without overwriting another file.
+pub fn rename_video_file(old_path: &std::path::Path, new_name: &str) -> Result<PathBuf, String> {
+    let stem = sanitize_video_stem(new_name)?;
+    let parent = old_path.parent().ok_or("Invalid video folder")?;
+    let new_path = parent.join(format!("{stem}.mp4"));
+    if new_path == old_path {
+        return Ok(new_path);
+    }
+    let same_ci = cfg!(any(windows, target_os = "macos"))
+        && old_path.to_string_lossy().eq_ignore_ascii_case(&new_path.to_string_lossy());
+    if !same_ci && new_path.exists() {
+        return Err("A video with that name already exists.".into());
+    }
+    fs::rename(old_path, &new_path).map_err(|e| format!("Couldn't rename video: {e}"))?;
+    Ok(new_path)
+}
+
+/// Rename a recording in place and update its Gallery entry. Returns `(old_path, new_path)`.
+pub fn rename_video(app: &AppHandle, id: &str, new_name: &str) -> Result<(PathBuf, PathBuf), String> {
+    if !valid_id(id) {
+        return Err("bad id".into());
+    }
+    let _lock = INDEX.lock().unwrap();
+    let mut entries = load(app)?;
+    let e = entries.iter_mut().find(|e| e.id == id).ok_or("not found")?;
+    let old_path = PathBuf::from(e.video.as_deref().ok_or("not a recording")?);
+    if !old_path.exists() {
+        return Err("Video file is missing.".into());
+    }
+    let new_path = rename_video_file(&old_path, new_name)?;
+    e.video = Some(new_path.display().to_string());
+    store(app, &entries)?;
+    Ok((old_path, new_path))
+}
+
+/// Update the Gallery entry pointing at `old_path` after a rename initiated outside the Gallery.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub fn update_video_path(app: &AppHandle, old_path: &std::path::Path, new_path: &std::path::Path) {
+    let _lock = INDEX.lock().unwrap();
+    let Ok(mut entries) = load(app) else { return };
+    let old_str = old_path.display().to_string();
+    if let Some(e) = entries.iter_mut().find(|e| e.video.as_deref() == Some(old_str.as_str())) {
+        e.video = Some(new_path.display().to_string());
+        let _ = store(app, &entries);
+    }
+}
+
 pub fn delete(app: &AppHandle, id: &str) -> Result<(), String> {
     if !valid_id(id) {
         return Err("bad id".into());
@@ -290,5 +365,39 @@ mod tests {
         assert_eq!(parsed[0].width, 0);
         assert_eq!(parsed[0].text, "");
         assert!(!parsed[0].starred);
+    }
+
+    #[test]
+    fn video_stem_sanitizes_and_rejects_bad_names() {
+        assert_eq!(sanitize_video_stem("  My Tutorial.mp4 ").unwrap(), "My Tutorial");
+        assert_eq!(sanitize_video_stem("Demo Clip").unwrap(), "Demo Clip");
+        assert_eq!(sanitize_video_stem("part.1.MP4").unwrap(), "part.1");
+        assert_eq!(sanitize_video_stem("trailing... ").unwrap(), "trailing");
+        assert_eq!(sanitize_video_stem("日本語").unwrap(), "日本語");
+        assert_eq!(sanitize_video_stem("é123").unwrap(), "é123");
+        assert_eq!(sanitize_video_stem("🎉a").unwrap(), "🎉a");
+        assert_eq!(sanitize_video_stem("日本語.Mp4").unwrap(), "日本語");
+        for bad in ["", "   ", ".mp4", ".", "..", "a/b", r"a\b", "a:b", "a*b", "a?b", "CON", "nul.txt", "COM1"] {
+            assert!(sanitize_video_stem(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn rename_video_file_keeps_folder_and_avoids_overwrite() {
+        let dir = std::env::temp_dir().join(format!("skyshot-rename-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("old.mp4");
+        let b = dir.join("taken.mp4");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+
+        assert!(rename_video_file(&a, "taken").is_err(), "must not overwrite");
+        let renamed = rename_video_file(&a, "My Demo.mp4").unwrap();
+        assert_eq!(renamed, dir.join("My Demo.mp4"));
+        assert!(!a.exists() && renamed.exists());
+        assert_eq!(fs::read(&b).unwrap(), b"b");
+        assert_eq!(rename_video_file(&renamed, "My Demo").unwrap(), renamed, "same name is a no-op");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

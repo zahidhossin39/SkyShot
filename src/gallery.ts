@@ -54,6 +54,33 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLEl
 /** Gallery files come through the app's own `shot` protocol (see lib.rs). */
 const shot = (name: string) => convertFileSrc(name, "shot");
 const what = (e: Entry) => (e.video ? "Video" : "Image");
+const videoStem = (p?: string) => (p ? p.split(/[\\/]/).pop()?.replace(/\.mp4$/i, "") ?? "" : "");
+
+async function promptRename(e: Entry, nextName: string): Promise<boolean> {
+  const trimmed = nextName.trim();
+  if (!trimmed) {
+    say("Enter a name for the video.");
+    return false;
+  }
+  const resumeViewer = viewingId === e.id;
+  if (resumeViewer) stopVideo(); // Windows won't rename an MP4 held open by <video>
+  try {
+    const newPath = await invoke<string>("history_rename", { id: e.id, name: trimmed });
+    e.video = newPath;
+    say(`Renamed to ${videoStem(newPath)}.mp4`);
+    render();
+    if (resumeViewer) view(e);
+    return true;
+  } catch (err) {
+    say(String(err));
+    // Reload the <video> stream without wiping an active rename form in #viewer-info.
+    if (resumeViewer && e.video) {
+      viewerVideo.dataset.id = e.id;
+      viewerVideo.src = shot(`${e.id}.mp4`);
+    }
+    return false;
+  }
+}
 
 function card(e: Entry, query: string) {
   const img = el("img", { loading: "lazy", alt: "", src: shot(`${e.id}.thumb.png`) });
@@ -77,6 +104,51 @@ function card(e: Entry, query: string) {
   };
 
   const meta = el("div", { className: "meta" }, el("time", { textContent: when(e.created) }), el("span", { className: "dims", textContent: `${e.width}×${e.height}` }), star);
+
+  const stem = e.video ? videoStem(e.video) : "";
+  const titleRow = e.video
+    ? el("div", { className: "video-name-row" }, el("span", { className: "video-name", textContent: stem, title: `${stem}.mp4` }))
+    : null;
+  let renameBtn: HTMLButtonElement | null = null;
+  if (e.video && titleRow) {
+    renameBtn = el("button", { className: "edit-name", textContent: "Rename", title: "Rename video" });
+    renameBtn.onclick = () => {
+      if (titleRow.querySelector("form")) return;
+      const input = Object.assign(document.createElement("input"), {
+        type: "text",
+        className: "video-name-input",
+        value: videoStem(e.video),
+        autocomplete: "off",
+        spellcheck: false,
+      });
+      input.setAttribute("aria-label", "Video name");
+      const saveBtn = el("button", { type: "submit", className: "video-name-save", textContent: "Save" });
+      const form = el("form", { className: "video-name-form" }, input, saveBtn);
+      titleRow.replaceChildren(form);
+      input.focus();
+      input.select();
+      const cancel = () => {
+        const cur = videoStem(e.video);
+        titleRow.replaceChildren(el("span", { className: "video-name", textContent: cur, title: `${cur}.mp4` }));
+      };
+      input.addEventListener("keydown", (ev) => {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          cancel();
+        }
+      });
+      form.addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        saveBtn.disabled = true;
+        const ok = await promptRename(e, input.value);
+        if (!ok) {
+          saveBtn.disabled = false;
+          input.focus();
+        }
+      });
+    };
+  }
 
   const parts = query ? snippet(e.text, query) : null;
   const snip = parts && el("p", { className: "snip" }, parts[0], el("mark", { textContent: parts[1] }), parts[2]);
@@ -110,7 +182,15 @@ function card(e: Entry, query: string) {
     render();
   };
 
-  return el("article", { className: "card" }, thumb, meta, ...(snip ? [snip] : []), el("div", { className: "actions" }, copyBtn, reveal, del));
+  return el(
+    "article",
+    { className: "card" },
+    thumb,
+    meta,
+    ...(titleRow ? [titleRow] : []),
+    ...(snip ? [snip] : []),
+    el("div", { className: "actions" }, copyBtn, ...(renameBtn ? [renameBtn] : []), reveal, del),
+  );
 }
 
 async function copy(e: Entry) {
@@ -165,7 +245,10 @@ function view(e: Entry | null) {
     }
   }
   const i = shown.findIndex((x) => x.id === e.id);
-  $("viewer-info").textContent = `${when(e.created)} · ${e.video ? length(e.seconds) : `${e.width}×${e.height}`}`;
+  $("viewer-info").textContent = e.video
+    ? `${videoStem(e.video)} · ${length(e.seconds)}`
+    : `${when(e.created)} · ${e.width}×${e.height}`;
+  $<HTMLButtonElement>("viewer-rename").hidden = !e.video;
   $<HTMLButtonElement>("viewer-prev").disabled = i <= 0;
   $<HTMLButtonElement>("viewer-next").disabled = i < 0 || i >= shown.length - 1;
 }
@@ -177,6 +260,44 @@ function step(d: number) {
 
 $("viewer-prev").onclick = () => step(-1);
 $("viewer-next").onclick = () => step(1);
+$("viewer-rename").onclick = () => {
+  const cur = currentViewing();
+  if (!cur?.video) return;
+  const info = $("viewer-info");
+  if (info.querySelector("form")) return;
+  const input = Object.assign(document.createElement("input"), {
+    type: "text",
+    className: "viewer-rename-input",
+    value: videoStem(cur.video),
+    autocomplete: "off",
+    spellcheck: false,
+  });
+  input.setAttribute("aria-label", "Video name");
+  const saveBtn = el("button", { type: "submit", className: "viewer-rename-save", textContent: "Save" });
+  const form = el("form", { className: "viewer-rename-form" }, input, saveBtn);
+  info.replaceChildren(form);
+  input.focus();
+  input.select();
+  const restore = () => {
+    info.textContent = `${videoStem(cur.video)} · ${length(cur.seconds)}`;
+  };
+  input.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      ev.stopPropagation();
+      restore();
+    }
+  });
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    saveBtn.disabled = true;
+    const ok = await promptRename(cur, input.value);
+    if (!ok) {
+      saveBtn.disabled = false;
+      input.focus();
+    }
+  });
+};
 $("viewer-copy").onclick = () => {
   const cur = currentViewing();
   if (cur) void copy(cur);
@@ -216,6 +337,7 @@ onlyStarred.addEventListener("change", render);
 document.querySelectorAll<HTMLInputElement>('input[name="kind"]').forEach((r) => r.addEventListener("change", render));
 window.addEventListener("keydown", (e) => {
   if (page.hidden) return;
+  if (document.activeElement instanceof HTMLInputElement && document.activeElement !== q) return;
   const viewing = currentViewing();
   if (viewing) {
     if (e.key === "Escape") view(null);

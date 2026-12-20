@@ -322,6 +322,61 @@
   color: var(--on-mark);
 }
 
+.video-name-row {
+  padding: 2px 14px 0;
+  min-width: 0;
+}
+
+.video-name {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--md-sys-color-on-surface);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.video-name-form,
+.viewer-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.video-name-input,
+.viewer-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.viewer-rename-input {
+  width: 220px;
+}
+
+.video-name-save,
+.viewer-rename-save {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 /* Text buttons */
 .actions {
   display: flex;

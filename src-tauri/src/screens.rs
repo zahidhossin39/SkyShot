@@ -60,16 +60,50 @@ pub fn grabber(_: &AppHandle, idx: usize) -> Result<(Screen, impl Fn() -> Result
     Ok((screen, move || m.capture_image().map_err(|e| e.to_string())))
 }
 
-/// Visible windows as (left, top, right, bottom) in OS units, top-most first, minus ours.
+/// Whether a window should be included in snap-to-window and window-recording hit-testing.
+/// Helper windows (overlay, toast, recording frame) are always skipped even when `include_self`
+/// is on, so the user never outlines or picks Sky Shot's invisible chrome.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub fn window_included(pid: u32, me: u32, minimized: bool, id: u32, include_self: bool, exclude_ids: &[u32]) -> bool {
+    if minimized {
+        return false;
+    }
+    if pid == me {
+        include_self && !exclude_ids.contains(&id)
+    } else {
+        true
+    }
+}
+
+/// Window IDs (HWNDs on Windows) of Sky Shot's non-user helper windows (`overlay-*`, `toast`,
+/// `recframe`) so `include_self` only exposes real windows like Settings and the Shelf.
+#[cfg(windows)]
+pub fn helper_window_ids(app: &AppHandle) -> Vec<u32> {
+    use tauri::Manager;
+    app.webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with("overlay-") || matches!(label.as_str(), "toast" | "recframe"))
+        .filter_map(|(_, w)| w.hwnd().ok().map(|h| h.0 as usize as u32))
+        .collect()
+}
+
+#[cfg(not(windows))]
+pub fn helper_window_ids(_: &AppHandle) -> Vec<u32> {
+    Vec::new()
+}
+
+/// Visible windows as (left, top, right, bottom) in OS units, top-most first.
+/// Skips Sky Shot's own windows unless `include_self` is true (and always skips helper windows).
 #[cfg(not(target_os = "linux"))]
-pub fn windows() -> Vec<(i32, i32, i32, i32)> {
+pub fn windows(include_self: bool, exclude_ids: &[u32]) -> Vec<(i32, i32, i32, i32)> {
     let me = std::process::id();
     // Skip title/app_name (slow).
     xcap::Window::all()
         .unwrap_or_default()
         .iter()
         .filter_map(|w| {
-            if w.pid().ok()? == me || w.is_minimized().ok()? {
+            let id = w.id().ok()?;
+            if !window_included(w.pid().ok()?, me, w.is_minimized().ok()?, id, include_self, exclude_ids) {
                 return None;
             }
             let (x, y) = (w.x().ok()?, w.y().ok()?);
@@ -137,7 +171,7 @@ pub fn grabber(app: &AppHandle, idx: usize) -> Result<(Screen, impl Fn() -> Resu
 /// Snap-to-window on Linux: not yet (X11 would need _NET_CLIENT_LIST_STACKING; Wayland
 /// doesn't say where windows are). Selections still work, just without the outline.
 #[cfg(target_os = "linux")]
-pub fn windows() -> Vec<(i32, i32, i32, i32)> {
+pub fn windows(_include_self: bool, _exclude_ids: &[u32]) -> Vec<(i32, i32, i32, i32)> {
     Vec::new()
 }
 
@@ -329,6 +363,30 @@ fn url_path(uri: &str) -> Option<std::path::PathBuf> {
         }
     }
     Some(std::path::PathBuf::from(String::from_utf8(out).ok()?))
+}
+
+#[cfg(test)]
+mod window_filter_tests {
+    use super::window_included;
+
+    #[test]
+    fn self_windows_only_included_when_enabled_and_not_helpers() {
+        let me = 100;
+        let other = 200;
+        let helpers = [10, 11, 12];
+        // Other apps: included unless minimized.
+        assert!(window_included(other, me, false, 99, false, &helpers));
+        assert!(window_included(other, me, false, 99, true, &helpers));
+        assert!(!window_included(other, me, true, 99, true, &helpers));
+        // Own user windows (e.g. Settings, Shelf): excluded by default, included when enabled.
+        assert!(!window_included(me, me, false, 50, false, &helpers));
+        assert!(window_included(me, me, false, 50, true, &helpers));
+        assert!(!window_included(me, me, true, 50, true, &helpers));
+        // Helper windows (overlay, toast, recframe): always excluded even when enabled.
+        assert!(!window_included(me, me, false, 10, true, &helpers));
+        assert!(!window_included(me, me, false, 11, true, &helpers));
+        assert!(!window_included(me, me, false, 12, true, &helpers));
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
