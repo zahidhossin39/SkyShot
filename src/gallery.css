@@ -499,13 +499,64 @@
   animation: fade 150ms ease-out;
 }
 
+#viewer-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  user-select: none;
+}
+
 #viewer-img,
 #viewer-video {
   max-width: 100%;
-  max-height: calc(100% - 64px);
+  max-height: 100%;
   object-fit: contain;
   border-radius: var(--md-sys-shape-corner-medium);
   box-shadow: 0 12px 40px -10px rgba(0, 0, 0, 0.7);
+}
+
+#viewer-img {
+  transform-origin: center center;
+  will-change: transform;
+  cursor: zoom-in;
+}
+
+#viewer-img.zoomed {
+  flex: none;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  cursor: grab;
+}
+
+#viewer-img.panning {
+  cursor: grabbing;
+}
+
+.viewer-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 4px;
+  margin: 0 2px;
+  border-left: 1px solid color-mix(in srgb, var(--md-sys-color-on-surface) 14%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--md-sys-color-on-surface) 14%, transparent);
+}
+
+.viewer-zoom-group[hidden] {
+  display: none;
+}
+
+.viewer-bar button.zoom-pct {
+  min-width: 52px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 /* Floating toolbar, dark-scheme tokens. */

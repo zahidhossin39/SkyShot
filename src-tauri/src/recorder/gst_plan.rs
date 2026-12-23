@@ -204,7 +204,7 @@ pub fn describe(s: &Spec) -> (String, Vec<&'static str>) {
 
     let mut parts = vec![format!("mp4mux name=mux fragment-duration=2000 streamable=true ! filesink name={SINK}"), video];
     let raw = "audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2";
-    let enc = format!("{} bitrate=160000", s.audio_enc);
+    let enc = format!("{} bitrate=192000", s.audio_enc);
     let sources: Vec<(&str, &str)> = [(s.mic, MIC, ""), (s.system_audio, SYS, " device=@DEFAULT_MONITOR@")]
         .into_iter()
         .filter(|(on, ..)| *on)

@@ -5,9 +5,83 @@
 //! icon carries a red dot (amber when paused); an area recording gets click-through corners
 //! (`recframe.html`). The record hotkey stops, `hotkeys::PAUSE` pauses. The engine is `recorder`.
 
-use crate::{settings, state::AppState};
+use crate::{recorder::MicDevice, settings, state::AppState};
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
+
+#[cfg(windows)]
+mod meter {
+    use crate::recorder::wasapi::MicMeter;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    };
+    use tauri::{AppHandle, Emitter};
+
+    static METER: Mutex<Option<MicMeter>> = Mutex::new(None);
+    static GEN: AtomicU64 = AtomicU64::new(0);
+
+    pub fn start(app: &AppHandle, device_id: Option<String>, voice_clarity: bool) {
+        let my_gen = GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        // Signal any existing meter to stop before waiting to drop it.
+        if let Some(prev) = METER.lock().unwrap().take() {
+            prev.signal_stop();
+            drop(prev);
+        }
+        if GEN.load(Ordering::SeqCst) != my_gen {
+            return;
+        }
+        let app_lvl = app.clone();
+        let app_err = app.clone();
+        let m = MicMeter::start(
+            device_id,
+            voice_clarity,
+            move |lvl| {
+                if GEN.load(Ordering::SeqCst) == my_gen {
+                    let _ = app_lvl.emit_to("settings", "mic:level", lvl);
+                }
+            },
+            move |err| {
+                if GEN.load(Ordering::SeqCst) == my_gen {
+                    let _ = app_err.emit_to("settings", "mic:error", err);
+                }
+            },
+        );
+        let mut slot = METER.lock().unwrap();
+        if GEN.load(Ordering::SeqCst) == my_gen {
+            *slot = Some(m);
+        } else {
+            m.signal_stop();
+            drop(m);
+        }
+    }
+
+    pub fn stop() {
+        GEN.fetch_add(1, Ordering::SeqCst);
+        if let Some(prev) = METER.lock().unwrap().take() {
+            prev.signal_stop();
+            drop(prev);
+        }
+    }
+}
+
+pub fn list_mics() -> Vec<MicDevice> {
+    crate::recorder::list_mics()
+}
+
+pub fn start_mic_meter(app: &AppHandle, device_id: Option<String>, voice_clarity: bool) {
+    #[cfg(windows)]
+    meter::start(app, device_id, voice_clarity);
+    #[cfg(not(windows))]
+    {
+        let _ = (app, device_id, voice_clarity);
+    }
+}
+
+pub fn stop_mic_meter() {
+    #[cfg(windows)]
+    meter::stop();
+}
 
 /// What the Settings page needs to offer only what this PC can do.
 #[derive(Serialize)]
@@ -38,6 +112,7 @@ mod imp {
     use super::*;
     use crate::toast;
     use crate::recorder::{self, Caps, Monitor, Options, Recording, Request, Source, Target};
+    use tauri::Emitter;
     use std::path::PathBuf;
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
@@ -213,6 +288,9 @@ mod imp {
     /// `frame`-sized picture of it. `window`: the area came from clicking a window, so record
     /// that window itself (even if covered later; Windows only).
     pub fn start(app: &AppHandle, monitor: usize, area: (u32, u32, u32, u32), frame: (u32, u32), window: bool) -> Result<(), String> {
+        // Stop Settings' live preview meter before opening the recording mic stream.
+        stop_mic_meter();
+        let _ = app.emit_to("settings", "mic:stopped", ());
         let mut slot = ACTIVE.lock().unwrap();
         if slot.is_some() {
             return Err("Already recording".into());
@@ -225,15 +303,21 @@ mod imp {
         std::fs::create_dir_all(&dir).map_err(|e| format!("Can't create {}: {e}", dir.display()))?;
         let path = dir.join(format!("Sky Shot {}.mp4", chrono::Local::now().format("%Y-%m-%d %H-%M-%S")));
         let target = Target { source, cursor: s.rec_cursor };
-        let mut opts = Options { skip_still: !s.rec_constant_fps, mic: s.rec_mic, system_audio: s.rec_system_audio };
+        let mut opts = Options {
+            skip_still: !s.rec_constant_fps,
+            mic: s.rec_mic,
+            system_audio: s.rec_system_audio,
+            mic_device: (!s.rec_mic_device.is_empty()).then(|| s.rec_mic_device.clone()),
+            voice_clarity: s.rec_voice_clarity,
+        };
         let mut warning = None;
-        let rec = match Recording::start(target.clone(), plan.clone(), opts, &path) {
+        let rec = match Recording::start(target.clone(), plan.clone(), opts.clone(), &path) {
             // No mic (none plugged in, or blocked in Windows privacy settings): record without it.
             Err(e) if opts.mic && e.contains("microphone") => {
                 crate::log!("[record] {e}; recording without the mic");
                 opts.mic = false;
                 warning = Some("No microphone, recording without it".to_string());
-                Recording::start(target, plan.clone(), opts, &path)?
+                Recording::start(target, plan.clone(), opts.clone(), &path)?
             }
             r => r?,
         };

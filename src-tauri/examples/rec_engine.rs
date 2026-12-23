@@ -63,7 +63,18 @@ fn main() -> Result<(), String> {
     println!("plan: {} {}x{} {} fps {:.1} Mbps ({})", if plan.encoder.hardware { "GPU" } else { "CPU" }, plan.width, plan.height, plan.fps, plan.bitrate as f64 / 1e6, plan.encoder.name);
     // Primary monitor is at (0,0) in desktop coordinates.
     let source = window.map_or(Source::Screen { origin: (0, 0), area }, Source::Window);
-    let rec = Recording::start(Target { source, cursor: kv("cursor").as_deref() != Some("0") }, plan, Options { skip_still: kv("vfr").is_some(), mic: kv("mic").is_some(), system_audio: kv("sound").is_some() }, &out)?;
+    let rec = Recording::start(
+        Target { source, cursor: kv("cursor").as_deref() != Some("0") },
+        plan,
+        Options {
+            skip_still: kv("vfr").is_some(),
+            mic: kv("mic").is_some(),
+            system_audio: kv("sound").is_some(),
+            mic_device: kv("mic_device"),
+            voice_clarity: kv("clarity").as_deref() != Some("0"),
+        },
+        &out,
+    )?;
     let start = std::time::Instant::now();
     let pause = kv("pause").map(|p| {
         let (a, b) = p.split_once('-').unwrap();

@@ -467,6 +467,122 @@ label.row:hover {
   background: var(--md-sys-color-tertiary);
 }
 
+/* ---------------------------------------------------------------- mic picker & live meter */
+
+.mic-device-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.mic-device-head select {
+  max-width: 280px;
+}
+
+.mic-meter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mic-meter-track {
+  position: relative;
+  height: 10px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent);
+  overflow: hidden;
+}
+
+/* Highlighted target sweet-spot (-12 dB = 80% to -6 dB = 90%). */
+.mic-meter-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 80%;
+  width: 10%;
+  background: color-mix(in srgb, #22c55e 22%, transparent);
+  border-left: 1px solid color-mix(in srgb, #22c55e 50%, transparent);
+  border-right: 1px solid color-mix(in srgb, #eab308 50%, transparent);
+}
+
+.mic-meter-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #16a34a 0%, #22c55e 80%, #eab308 91%, #ef4444 97%, #ef4444 100%);
+  clip-path: inset(0 calc(100% - var(--lvl, 0%)) 0 0);
+  transition: clip-path 55ms linear;
+}
+
+.mic-meter-peak {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  left: var(--peak, 0%);
+  transform: translateX(-1px);
+  background: var(--md-sys-color-on-surface);
+  opacity: var(--peak-op, 0);
+  transition: left 60ms linear, opacity 180ms ease;
+}
+
+.mic-meter-scale {
+  position: relative;
+  height: 13px;
+  font-size: 10px;
+  line-height: 13px;
+  color: var(--md-sys-color-on-surface-variant);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.mic-meter-scale span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.mic-meter-scale span:first-child {
+  left: 0;
+  transform: none;
+}
+
+.mic-meter-scale .m30 { left: 50%; }
+.mic-meter-scale .m12 { left: 80%; }
+.mic-meter-scale .m6 { left: 90%; }
+.mic-meter-scale .m0 {
+  left: 100%;
+  transform: translateX(-100%);
+}
+
+.mic-meter-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mic-meter-db {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
+}
+
+.mic-meter-db.good {
+  color: #22c55e;
+}
+
+.mic-meter-db.hot {
+  color: #eab308;
+}
+
+.mic-meter-db.clip {
+  color: #ef4444;
+}
+
 /* ---------------------------------------------------------------- buttons */
 
 .btns {

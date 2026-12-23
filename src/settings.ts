@@ -34,6 +34,8 @@ type SettingsView = {
   recQuality: "Low" | "Standard" | "High" | "Max";
   recMaxHeight: number;
   recMic: boolean;
+  recMicDevice: string;
+  recVoiceClarity: boolean;
   recSystemAudio: boolean;
   recCursor: boolean;
   recConstantFps: boolean;
@@ -352,6 +354,7 @@ window.addEventListener("pagehide", () => {
     recording = null;
     void invoke("pause_hotkeys", { paused: false }).catch(() => {});
   }
+  stopMicMeter();
 });
 
 buttons.forEach((b) => b.addEventListener("click", () => startRecording(b)));
@@ -380,12 +383,125 @@ type RecordCaps = {
   dir: string;
 };
 
+type MicDevice = { id: string; name: string; isDefault: boolean };
+type MicLevel = { rmsDb: number; peakDb: number; clipping: boolean };
+
 /** Recording: Windows and Linux. On macOS the row, key and page say so or hide. */
 const CAN_RECORD = /Windows|Linux/.test(navigator.userAgent);
 $("record-row").hidden = !CAN_RECORD;
 $("record-key").hidden = !CAN_RECORD;
 $("rec-dir-row").hidden = !CAN_RECORD;
 let caps: RecordCaps | null = null;
+let micDevices: MicDevice[] = [];
+let activePage = "shortcuts";
+let meterKey = "";
+let peakHoldDb = -60;
+let peakHoldAt = 0;
+
+const micPanel = $("rec-mic-panel");
+const micDeviceSelect = $<HTMLSelectElement>("rec-mic-device");
+const voiceClarityRow = $("rec-voice-clarity-row");
+const voiceClarityInput = $<HTMLInputElement>("rec-voice-clarity");
+const meterFill = $("mic-meter-fill");
+const meterPeak = $("mic-meter-peak");
+const meterStatus = $("mic-meter-status");
+const meterDb = $("mic-meter-db");
+
+const dbToPct = (db: number) => Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+
+function resetMeterUI(msg = "Speak to test your mic · aim for -12 to -6 dB") {
+  peakHoldDb = -60;
+  peakHoldAt = 0;
+  meterFill.style.setProperty("--lvl", "0%");
+  meterPeak.style.setProperty("--peak", "0%");
+  meterPeak.style.setProperty("--peak-op", "0");
+  meterDb.textContent = "Silent";
+  meterDb.className = "mic-meter-db";
+  meterStatus.textContent = msg;
+}
+
+function stopMicMeter() {
+  if (!meterKey) return;
+  meterKey = "";
+  resetMeterUI();
+  if (WINDOWS) void invoke("mic_meter_stop").catch(() => {});
+}
+
+function syncMicMeter() {
+  if (!WINDOWS || activePage !== "recording" || !current?.recMic) {
+    stopMicMeter();
+    return;
+  }
+  const key = `${current.recMicDevice}|${current.recVoiceClarity ? 1 : 0}`;
+  if (key === meterKey) return;
+  meterKey = key;
+  resetMeterUI();
+  void invoke("mic_meter_start", {
+    deviceId: current.recMicDevice,
+    voiceClarity: current.recVoiceClarity,
+  }).catch((err) => {
+    meterStatus.textContent = String(err);
+  });
+}
+
+void listen<MicLevel>("mic:level", ({ payload }) => {
+  if (!meterKey) return;
+  const now = performance.now();
+  if (payload.peakDb >= peakHoldDb || now - peakHoldAt > 700) {
+    peakHoldDb = payload.peakDb;
+    peakHoldAt = now;
+  } else {
+    peakHoldDb = Math.max(-60, peakHoldDb - 0.8);
+  }
+  // Display RMS as the main solid bar (reflects perceived loudness) and peak as the crisp tick.
+  const barDb = Math.max(payload.rmsDb, payload.peakDb - 6);
+  meterFill.style.setProperty("--lvl", `${dbToPct(barDb).toFixed(1)}%`);
+  meterPeak.style.setProperty("--peak", `${dbToPct(peakHoldDb).toFixed(1)}%`);
+  meterPeak.style.setProperty("--peak-op", peakHoldDb > -58 ? "0.9" : "0");
+  if (payload.clipping) {
+    meterDb.textContent = "Clipping!";
+    meterDb.className = "mic-meter-db clip";
+  } else if (payload.peakDb <= -58) {
+    meterDb.textContent = "Silent";
+    meterDb.className = "mic-meter-db";
+  } else {
+    const shown = Math.round(payload.peakDb);
+    meterDb.textContent = `${shown} dB`;
+    meterDb.className = shown >= -4 ? "mic-meter-db hot" : shown >= -18 ? "mic-meter-db good" : "mic-meter-db";
+  }
+});
+
+void listen<string>("mic:error", ({ payload }) => {
+  if (!meterKey) return;
+  resetMeterUI(payload);
+});
+
+void listen("mic:stopped", () => {
+  if (!meterKey) return;
+  meterKey = "";
+  resetMeterUI("Paused while recording");
+});
+
+async function loadMics() {
+  if (!WINDOWS) return;
+  try {
+    micDevices = await invoke<MicDevice[]>("record_mics");
+    if (current) renderMicDevices(current);
+  } catch {}
+}
+
+function renderMicDevices(v: SettingsView) {
+  const defaultDev = micDevices.find((m) => m.isDefault);
+  const options: [string, string][] = [
+    ["", defaultDev ? `Default (${defaultDev.name})` : "Default microphone"],
+    ...micDevices.map((m): [string, string] => [m.id, m.name]),
+  ];
+  micDeviceSelect.replaceChildren(...options.map(([val, label]) => new Option(label, val)));
+  if (v.recMicDevice && !options.some(([val]) => val === v.recMicDevice)) {
+    micDeviceSelect.add(new Option("Saved microphone (disconnected)", v.recMicDevice));
+  }
+  micDeviceSelect.value = v.recMicDevice;
+}
 
 /** "Intel® Quick Sync Video H.264 Encoder MFT" -> "Intel® Quick Sync Video H.264". */
 const encoderName = (n: string) => n.replace(/\s*(Encoder\s*)?MFT$/i, "").replace(/\s*Encoder$/i, "");
@@ -401,11 +517,16 @@ function renderRecording(v: SettingsView) {
   $("rec-dir").textContent = v.recDir;
   $("rec-dir").title = v.recDir;
   $<HTMLInputElement>("rec-mic").checked = v.recMic;
+  voiceClarityInput.checked = v.recVoiceClarity;
+  micPanel.hidden = !WINDOWS || !v.recMic;
+  voiceClarityRow.hidden = !WINDOWS || !v.recMic;
+  if (WINDOWS) renderMicDevices(v);
   $<HTMLInputElement>("rec-sound").checked = v.recSystemAudio;
   $<HTMLInputElement>("rec-cursor").checked = v.recCursor;
   $<HTMLInputElement>("rec-cfr").checked = v.recConstantFps;
   $<HTMLInputElement>("rec-show-self").checked = v.recShowSelf;
   $<HTMLSelectElement>("rec-quality").value = v.recQuality;
+  syncMicMeter();
   if (!caps) return;
   const [sw, sh, hz] = caps.screen;
   fillSelect(
@@ -455,6 +576,8 @@ async function saveRecording() {
           quality: $<HTMLSelectElement>("rec-quality").value,
           maxHeight: Number($<HTMLSelectElement>("rec-height").value),
           mic: $<HTMLInputElement>("rec-mic").checked,
+          micDevice: micDeviceSelect.value,
+          voiceClarity: voiceClarityInput.checked,
           systemAudio: $<HTMLInputElement>("rec-sound").checked,
           cursor: $<HTMLInputElement>("rec-cursor").checked,
           constantFps: $<HTMLInputElement>("rec-cfr").checked,
@@ -468,7 +591,7 @@ async function saveRecording() {
     if (current) renderRecording(current);
   }
 }
-for (const id of ["rec-height", "rec-fps", "rec-quality", "rec-mic", "rec-sound", "rec-cursor", "rec-cfr", "rec-show-self"]) {
+for (const id of ["rec-height", "rec-fps", "rec-quality", "rec-mic", "rec-mic-device", "rec-voice-clarity", "rec-sound", "rec-cursor", "rec-cfr", "rec-show-self"]) {
   $(id).addEventListener("change", () => void saveRecording());
 }
 $("open-rec-dir").addEventListener("click", () => {
@@ -484,6 +607,7 @@ $("change-rec-dir").addEventListener("click", async () => {
   }
 });
 void loadCaps();
+void loadMics();
 
 // ---------------------------------------------------------------- saving & general
 
@@ -638,12 +762,15 @@ applyTheme(readTheme());
 const navButtons = document.querySelectorAll<HTMLButtonElement>("nav [data-page]");
 function showPage(name: string) {
   if (!document.querySelector(`section[data-page="${name}"]`)) name = "shortcuts";
+  activePage = name;
   showBanner("");
   showError("");
   document.querySelectorAll<HTMLElement>("section.page").forEach((s) => (s.hidden = s.dataset.page !== name));
   navButtons.forEach((b) => (b.dataset.page === name ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current")));
   if (name === "gallery") showGallery();
   else hideGallery();
+  if (name === "recording") void loadMics();
+  syncMicMeter();
 }
 navButtons.forEach((b) => b.addEventListener("click", () => showPage(b.dataset.page!)));
 // Opens on Shortcuts, like a fresh start (owner's call: no "where you left off"), unless the
@@ -652,8 +779,13 @@ showPage(location.hash.slice(1) || "shortcuts");
 void listen<string>("settings:page", (e) => showPage(e.payload));
 
 void refresh().catch((err) => showBanner(String(err)));
-// Back from Windows' keyboard settings: the Snipping Tool warning may be gone now.
-window.addEventListener("focus", () => !recording && void refresh().catch((err) => showBanner(String(err))));
+// Back from Windows' keyboard/sound settings: refresh hotkey status and plugged-in mics.
+window.addEventListener("focus", () => {
+  if (!recording) {
+    void refresh().catch((err) => showBanner(String(err)));
+    if (activePage === "recording") void loadMics();
+  }
+});
 $("use-prtsc").addEventListener("click", async () => {
   showBanner("");
   try {

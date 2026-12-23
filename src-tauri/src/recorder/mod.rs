@@ -11,9 +11,11 @@
 
 #[cfg(windows)]
 mod gpu_cursor;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod dsp;
 pub mod mix;
 #[cfg(windows)]
-mod wasapi;
+pub mod wasapi;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
@@ -174,7 +176,28 @@ pub fn plan(caps: &Caps, req: &Request) -> Result<Plan, String> {
     Ok(Plan { encoder: encoder.clone(), width: w, height: h, fps, bitrate: bits.clamp(MIN_BITRATE, MAX_BITRATE) as u32 })
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+/// One active audio capture device (Windows WASAPI endpoint).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MicDevice {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Active microphone devices on this PC (empty on non-Windows platforms).
+pub fn list_mics() -> Vec<MicDevice> {
+    #[cfg(windows)]
+    {
+        wasapi::list_mics()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct Options {
     /// Write nothing while the picture doesn't change (variable frame rate, lightest);
     /// otherwise repeat the last frame (constant frame rate, what editors like).
@@ -182,6 +205,10 @@ pub struct Options {
     pub mic: bool,
     /// What plays through the speakers.
     pub system_audio: bool,
+    /// Optional microphone endpoint ID (None = system default).
+    pub mic_device: Option<String>,
+    /// Zero-latency Voice Clarity DSP (85 Hz HPF + gentle speech leveler + -1 dBFS limiter).
+    pub voice_clarity: bool,
 }
 
 #[derive(Debug, Default)]

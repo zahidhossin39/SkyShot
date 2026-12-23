@@ -227,10 +227,109 @@ async function copy(e: Entry) {
 // The full image, or the video playing, right here. ← → step through what the grid shows.
 
 const viewer = $("viewer");
+const viewerStage = $("viewer-stage");
 const viewerImg = $<HTMLImageElement>("viewer-img");
 const viewerVideo = $<HTMLVideoElement>("viewer-video");
+const viewerZoomGroup = $("viewer-zoom-group");
+const viewerZoomOut = $<HTMLButtonElement>("viewer-zoom-out");
+const viewerZoomReset = $<HTMLButtonElement>("viewer-zoom-reset");
+const viewerZoomIn = $<HTMLButtonElement>("viewer-zoom-in");
 let viewingId: string | null = null;
 let shown: Entry[] = [];
+
+// 0 = Fit to window; >0 = scale multiplier of natural image pixels (1 = 100%).
+const MAX_ZOOM = 8;
+let zoom = 0;
+let panX = 0;
+let panY = 0;
+let panDrag: { id: number; startX: number; startY: number; panX: number; panY: number; moved: boolean } | null = null;
+let suppressStageClick = false;
+
+function fitScale() {
+  const nw = viewerImg.naturalWidth;
+  const nh = viewerImg.naturalHeight;
+  const sw = viewerStage.clientWidth;
+  const sh = viewerStage.clientHeight;
+  if (!nw || !nh || !sw || !sh) return 1;
+  return Math.min(1, sw / nw, sh / nh);
+}
+
+function clampPan() {
+  if (!zoom) {
+    panX = 0;
+    panY = 0;
+    return;
+  }
+  const maxX = Math.max(0, (viewerImg.naturalWidth * zoom - viewerStage.clientWidth) / 2);
+  const maxY = Math.max(0, (viewerImg.naturalHeight * zoom - viewerStage.clientHeight) / 2);
+  panX = Math.max(-maxX, Math.min(maxX, panX));
+  panY = Math.max(-maxY, Math.min(maxY, panY));
+}
+
+function applyZoom() {
+  clampPan();
+  const zoomed = zoom > 0;
+  viewerImg.classList.toggle("zoomed", zoomed);
+  viewerImg.style.transform = zoomed ? `translate(${Math.round(panX)}px, ${Math.round(panY)}px) scale(${zoom})` : "";
+  viewerZoomReset.textContent = zoomed ? `${Math.round(zoom * 100)}%` : "Fit";
+  viewerZoomOut.disabled = !zoomed;
+  viewerZoomIn.disabled = zoomed && zoom >= MAX_ZOOM - 0.01;
+}
+
+function resetZoom() {
+  zoom = 0;
+  panX = 0;
+  panY = 0;
+  panDrag = null;
+  viewerImg.classList.remove("panning");
+  applyZoom();
+}
+
+function setZoom(next: number, clientX?: number, clientY?: number) {
+  const cur = currentViewing();
+  if (!cur || cur.video || !viewerImg.naturalWidth) return;
+  const fit = fitScale();
+  if (next <= fit * 1.02) {
+    resetZoom();
+    return;
+  }
+  const clamped = Math.min(MAX_ZOOM, next);
+  const old = zoom || fit;
+  if (clientX !== undefined && clientY !== undefined) {
+    const r = viewerStage.getBoundingClientRect();
+    const cx = clientX - (r.left + r.width / 2);
+    const cy = clientY - (r.top + r.height / 2);
+    const ratio = clamped / old;
+    panX = cx - (cx - panX) * ratio;
+    panY = cy - (cy - panY) * ratio;
+  } else if (!zoom && viewerImg.naturalHeight > viewerImg.naturalWidth * 1.8) {
+    // Tall scrolling capture: start at the top when zooming in from Fit.
+    zoom = clamped;
+    panX = 0;
+    panY = Math.max(0, (viewerImg.naturalHeight * zoom - viewerStage.clientHeight) / 2);
+    applyZoom();
+    return;
+  } else {
+    const ratio = clamped / old;
+    panX *= ratio;
+    panY *= ratio;
+  }
+  zoom = clamped;
+  applyZoom();
+}
+
+function toggleReadableZoom(clientX?: number, clientY?: number) {
+  if (zoom > 0) {
+    resetZoom();
+    return;
+  }
+  const nw = viewerImg.naturalWidth;
+  const sw = viewerStage.clientWidth;
+  if (!nw || !sw) return;
+  const fit = fitScale();
+  const target = fit >= 0.95 ? 2 : Math.min(1, Math.max(fit * 2, (sw * 0.92) / nw));
+  setZoom(target, clientX, clientY);
+}
 
 const currentViewing = () => (viewingId ? entries.find((x) => x.id === viewingId) ?? null : null);
 
@@ -246,13 +345,16 @@ function view(e: Entry | null) {
   viewer.hidden = !e;
   if (!e) {
     delete viewerImg.dataset.id;
+    resetZoom();
     stopVideo();
     return;
   }
   viewerImg.hidden = !!e.video;
   viewerVideo.hidden = !e.video;
+  viewerZoomGroup.hidden = !!e.video;
   if (e.video) {
     delete viewerImg.dataset.id;
+    resetZoom();
     if (viewerVideo.dataset.id !== e.id) {
       viewerVideo.dataset.id = e.id;
       viewerVideo.src = shot(`${e.id}.mp4`);
@@ -262,6 +364,7 @@ function view(e: Entry | null) {
     stopVideo();
     if (viewerImg.dataset.id !== e.id) {
       viewerImg.dataset.id = e.id;
+      resetZoom();
       viewerImg.src = shot(`${e.id}.png`);
     }
   }
@@ -325,7 +428,66 @@ $("viewer-copy").onclick = () => {
 };
 $("viewer-back").onclick = () => view(null);
 $("viewer-close").onclick = () => view(null);
+viewerZoomIn.onclick = () => setZoom((zoom || fitScale()) * 1.4);
+viewerZoomOut.onclick = () => setZoom((zoom || fitScale()) / 1.4);
+viewerZoomReset.onclick = () => toggleReadableZoom();
+
+viewerStage.addEventListener("click", (ev) => {
+  if (suppressStageClick) {
+    suppressStageClick = false;
+    return;
+  }
+  if (ev.target === viewerStage) view(null);
+});
 viewer.addEventListener("click", (ev) => ev.target === viewer && view(null)); // click the backdrop
+
+viewerImg.addEventListener("dblclick", (ev) => {
+  ev.preventDefault();
+  toggleReadableZoom(ev.clientX, ev.clientY);
+});
+
+viewerStage.addEventListener(
+  "wheel",
+  (ev) => {
+    const cur = currentViewing();
+    if (!cur || cur.video) return;
+    ev.preventDefault();
+    const factor = ev.deltaY < 0 ? 1.25 : 1 / 1.25;
+    setZoom((zoom || fitScale()) * factor, ev.clientX, ev.clientY);
+  },
+  { passive: false },
+);
+
+viewerImg.addEventListener("pointerdown", (ev) => {
+  if (ev.button !== 0 || !zoom) return;
+  ev.preventDefault();
+  viewerImg.setPointerCapture(ev.pointerId);
+  panDrag = { id: ev.pointerId, startX: ev.clientX, startY: ev.clientY, panX, panY, moved: false };
+  viewerImg.classList.add("panning");
+});
+
+viewerImg.addEventListener("pointermove", (ev) => {
+  if (!panDrag || panDrag.id !== ev.pointerId) return;
+  const dx = ev.clientX - panDrag.startX;
+  const dy = ev.clientY - panDrag.startY;
+  if (Math.hypot(dx, dy) > 4) panDrag.moved = true;
+  panX = panDrag.panX + dx;
+  panY = panDrag.panY + dy;
+  applyZoom();
+});
+
+function endPan(ev: PointerEvent) {
+  if (!panDrag || panDrag.id !== ev.pointerId) return;
+  if (panDrag.moved) {
+    suppressStageClick = true;
+    setTimeout(() => (suppressStageClick = false), 0);
+  }
+  panDrag = null;
+  viewerImg.classList.remove("panning");
+}
+viewerImg.addEventListener("pointerup", endPan);
+viewerImg.addEventListener("pointercancel", endPan);
+window.addEventListener("resize", () => zoom > 0 && applyZoom());
 
 function render() {
   const query = q.value.trim();
@@ -365,7 +527,16 @@ window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") view(null);
     else if (e.key === "ArrowLeft" && document.activeElement !== viewerVideo) step(-1);
     else if (e.key === "ArrowRight" && document.activeElement !== viewerVideo) step(1);
-    else if (isPrimaryMod(e) && e.key.toLowerCase() === "c") void copy(viewing);
+    else if (!viewing.video && (e.key === "+" || e.key === "=")) setZoom((zoom || fitScale()) * 1.4);
+    else if (!viewing.video && (e.key === "-" || e.key === "_")) setZoom((zoom || fitScale()) / 1.4);
+    else if (!viewing.video && e.key === "0") resetZoom();
+    else if (!viewing.video && zoom > 0 && e.key === "ArrowUp") {
+      panY += 120;
+      applyZoom();
+    } else if (!viewing.video && zoom > 0 && e.key === "ArrowDown") {
+      panY -= 120;
+      applyZoom();
+    } else if (isPrimaryMod(e) && e.key.toLowerCase() === "c") void copy(viewing);
     else return;
     return e.preventDefault();
   }

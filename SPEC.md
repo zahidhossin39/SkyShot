@@ -499,3 +499,19 @@ Owner chose engine **A: portal + GStreamer + PulseAudio** over direct Rust (Pipe
   3. Auto-detect hand-drawn arrowheads in Pen mode (sketch a line/path + `>` tip and convert to a clean vector arrow).
   4. Extra smart shapes: Triangles, Stars, Checkmarks (`✓`), and Crosses (`✕`) auto-recognized from sketches.
   5. Smart Callout / Speech Bubble or Spotlight (dim everything except what you circle).
+
+## Windows microphone upgrade & Gallery zoom (2026-12-23)
+- **Gallery viewer zoom & pan** (`settings.html`, `src/gallery.ts`, `src/gallery.css`): added `−` / `Fit` / `+` toolbar buttons (hidden for videos), cursor-anchored mouse-wheel zoom up to 800%, click-and-drag panning, double-click / `Fit` toggle that jumps tall scrolling captures to readable width at the top of the page, and keyboard shortcuts (`+`, `-`, `0`, `↑`/`↓`).
+- **RAW WASAPI microphone capture** (`src-tauri/src/recorder/wasapi.rs`): activates `IAudioClient2` for microphone endpoints and calls `SetClientProperties` with `AudioCategory_Media` + `AUDCLNT_STREAMOPTIONS_RAW` before `Initialize` to bypass Windows/OEM voice-call muffling, with automatic logged fallback if a driver returns `AUDCLNT_E_RAW_MODE_UNSUPPORTED` (on either `SetClientProperties` or `Initialize`). Keeps `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY`, initializes true mono mics as 1-channel float and duplicates to balanced L+R center, and auto-centers one-sided 2-channel mic interfaces (`ensure_balanced_stereo`).
+- **Microphone device picker & live input meter** (`wasapi.rs`, `record.rs`, `lib.rs`, `settings.html`, `src/settings.ts`, `src/settings.css`): enumerates active Windows capture endpoints (`EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)`), persists `recMicDevice` (empty = Windows default; gracefully falls back to default if saved mic is disconnected), and runs a lightweight ~20 Hz live RMS/peak dBFS meter (`mic:level` / `mic:error` events) only while Settings → Recording is open and Microphone is on (stopped on tab change, toggle off, recording start, Settings close, and exit).
+- **Voice Clarity DSP** (`src-tauri/src/recorder/dsp.rs`, `recVoiceClarity` default `true`): zero-latency stereo mic processor running before AAC encoding (and reflected in the live Settings meter): 85 Hz 2nd-order Butterworth high-pass filter (f64 state) to cut desk/fan rumble, speech-gated gentle auto-leveler (active above `-42 dBFS`, targeting `-14` to `-9 dBFS` without boosting room silence), and a stereo-linked soft limiter with a strict `-1.0 dBFS` ceiling.
+- **AAC bitrate:** both Windows (`win.rs`, `24_000` B/s) and Linux (`gst_plan.rs`, `bitrate=192000`) encode audio at `192 kbps`, `48 kHz` stereo.
+- **Saved for later (recording backlog):**
+  1. Auto-ducking PC sound by ~6–8 dB on Track 1 (Mix) whenever you speak (while keeping isolated Mic & PC tracks untouched).
+  2. Optional pre-recording 3-2-1 countdown before capture starts.
+  3. Tutorial click highlight ring + optional keystroke overlay badge.
+  4. Live mic mute hotkey during recording (e.g. `Ctrl+Alt+M`) without pausing video.
+  5. Optional lightweight offline neural noise suppression (`nnnoiseless` / RNNoise) for noisy rooms and keyboard clicks.
+  6. Instant lossless start/end quick-trim inside the Gallery video viewer.
+
+

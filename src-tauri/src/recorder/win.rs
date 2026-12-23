@@ -1,6 +1,7 @@
 //! Windows recorder: DXGI Desktop Duplication -> ring of GPU textures -> Media Foundation sink
 //! writer, all on one D3D11 device (no CPU copies). See mod.rs for why DXGI, not WGC.
 
+use super::dsp::VoiceClarity;
 use super::gpu_cursor::CursorPass;
 use super::mix::{Block, Mixer, RATE, to_pcm16};
 use super::wasapi::Source as AudioSource;
@@ -471,12 +472,22 @@ fn qpc_now() -> u64 {
 /// The audio thread: reads the sources every 10 ms, places their packets on the recording's
 /// timeline (`start` = performance-counter time of video frame 0, 0 until it's known) and
 /// sends mixed blocks to the video thread, which owns the file.
-fn audio(mics: &[bool], start: &AtomicU64, stop: &AtomicBool, paused: &AtomicBool, ready: mpsc::Sender<Result<(), String>>, out: mpsc::Sender<Block>) {
+fn audio(
+    mics: &[bool],
+    opts: &Options,
+    start: &AtomicU64,
+    stop: &AtomicBool,
+    paused: &AtomicBool,
+    ready: mpsc::Sender<Result<(), String>>,
+    out: mpsc::Sender<Block>,
+) {
     let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let mic_device = opts.mic_device.as_deref();
     let opened = mics
         .iter()
         .map(|&mic| {
-            AudioSource::open(mic).map_err(|e| format!("Couldn't open {}: {}", if mic { "the microphone" } else { "PC sound" }, e.message()))
+            AudioSource::open(mic, if mic { mic_device } else { None })
+                .map_err(|e| format!("Couldn't open {}: {}", if mic { "the microphone" } else { "PC sound" }, e.message()))
         })
         .collect::<Result<Vec<_>, _>>();
     let mut sources = match opened {
@@ -490,6 +501,8 @@ fn audio(mics: &[bool], start: &AtomicU64, stop: &AtomicBool, paused: &AtomicBoo
         }
     };
     let mut mixer = Mixer::new(sources.len());
+    let mut mic_dsp = opts.voice_clarity.then(VoiceClarity::default);
+    let mut dsp_buf = Vec::with_capacity(4096);
     let (mut paused_total, mut pause_from, mut retry_at) = (0u64, None::<u64>, 0u64);
     let mut broken = vec![false; sources.len()];
     loop {
@@ -509,7 +522,23 @@ fn audio(mics: &[bool], start: &AtomicU64, stop: &AtomicBool, paused: &AtomicBoo
         for (i, source) in sources.iter_mut().enumerate() {
             let lane = &mut mixer.lanes[i];
             let keep = t0 != 0 && pause_from.is_none();
-            if source.read(&mut |t, data| if keep { lane.place(pos(t), data) }).is_err() {
+            let is_mic = mics[i];
+            if source
+                .read(&mut |t, data| {
+                    if !keep {
+                        return;
+                    }
+                    if is_mic && let Some(dsp) = mic_dsp.as_mut() {
+                        dsp_buf.clear();
+                        dsp_buf.extend_from_slice(data);
+                        dsp.process_stereo(&mut dsp_buf);
+                        lane.place(pos(t), &dsp_buf);
+                    } else {
+                        lane.place(pos(t), data);
+                    }
+                })
+                .is_err()
+            {
                 broken[i] = true; // unplugged or switched device
             }
         }
@@ -567,7 +596,7 @@ fn run(target: Target, plan: Plan, opts: Options, path: &std::path::Path, stop: 
             None
         } else {
             let (audio_ready, audio_ready_rx) = mpsc::channel();
-            let h = scope.spawn(|| audio(&mics, &start_qpc, &audio_stop, paused, audio_ready, block_tx));
+            let h = scope.spawn(|| audio(&mics, &opts, &start_qpc, &audio_stop, paused, audio_ready, block_tx));
             if let Err(e) = audio_ready_rx.recv().unwrap_or_else(|_| Err("The audio thread crashed".into())) {
                 grabber.close();
                 drop(writer);
@@ -772,10 +801,11 @@ unsafe fn writer(device: &ID3D11Device, plan: &Plan, (w, h): (u32, u32), audio_t
         {
             let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(plan.fps * 2));
         }
-        // Audio streams 1.. : AAC-LC 192 kbps (plays and edits everywhere), fed 16-bit PCM.
+        // Audio streams 1.. : AAC-LC 192 kbps @ 48 kHz (plays and edits everywhere), fed 16-bit PCM.
+        const AAC_BYTES_PER_SEC: u32 = 24_000; // 192 kbps
         for _ in 0..audio_tracks {
             let aac = audio_type(&MFAudioFormat_AAC)?;
-            aac.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)?;
+            aac.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, AAC_BYTES_PER_SEC)?;
             let s = writer.AddStream(&aac)?;
             let pcm = audio_type(&MFAudioFormat_PCM)?;
             pcm.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
@@ -932,11 +962,26 @@ mod tests {
         let part_peaks = audio_stream_peaks(&part);
         remux(&part, &final_mp4).unwrap();
         let final_peaks = audio_stream_peaks(&final_mp4);
-        let _ = std::fs::remove_dir_all(&dir);
-
         // Both part and final have [Mix, Mic, PC] on disk, so MF reads both as [PC, Mic, Mix].
         assert_eq!(part_peaks.len(), 3);
         assert_eq!(final_peaks.len(), 3);
+        // Verify AAC encoding parameters on the remuxed MP4: 48 kHz stereo at >= 192 kbps.
+        unsafe {
+            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(final_mp4.as_os_str()), None).unwrap();
+            let mut idx = 0u32;
+            let mut checked_audio = 0;
+            while let Ok(t) = reader.GetNativeMediaType(idx, 0) {
+                if t.GetGUID(&MF_MT_MAJOR_TYPE).ok() == Some(MFMediaType_Audio) {
+                    assert_eq!(t.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap(), 48_000);
+                    assert_eq!(t.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap(), 2);
+                    assert!(t.GetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND).unwrap() >= 24_000);
+                    checked_audio += 1;
+                }
+                idx += 1;
+            }
+            assert_eq!(checked_audio, 3);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(final_peaks[0] < 500, "on-disk track 2 (PC sound) must be silent, got {final_peaks:?} (part={part_peaks:?})");
         assert!(final_peaks[1] > 2_000 && final_peaks[1] < final_peaks[2], "on-disk track 1 (Mic) must be medium, got {final_peaks:?}");
         assert!(final_peaks[2] > 10_000, "on-disk track 0 (Mix) must be loud, got {final_peaks:?}");

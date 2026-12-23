@@ -34,6 +34,10 @@ pub struct Settings {
     /// Record at most this tall (aspect kept). 0 = native size.
     pub rec_max_height: u32,
     pub rec_mic: bool,
+    /// Specific microphone endpoint ID (empty = system default). Windows WASAPI.
+    pub rec_mic_device: String,
+    /// Zero-latency Voice Clarity DSP (85 Hz HPF + gentle target leveler + -1 dBFS limiter).
+    pub rec_voice_clarity: bool,
     pub rec_system_audio: bool,
     pub rec_cursor: bool,
     /// Repeat the last frame while nothing changes, so editors (Premiere, Resolve) stay in
@@ -113,6 +117,8 @@ impl Default for Settings {
             rec_max_height: 0,
             // Tutorials: your voice and the app's sound, both on.
             rec_mic: true,
+            rec_mic_device: String::new(),
+            rec_voice_clarity: true,
             rec_system_audio: true,
             rec_cursor: true,
             rec_constant_fps: true,
@@ -253,8 +259,11 @@ mod tests {
         assert_eq!(default_hotkeys(false, true), ("PrintScreen", "Ctrl+PrintScreen"));
         assert_eq!(default_hotkeys(false, false), ("Ctrl+PrintScreen", "Ctrl+Shift+PrintScreen"));
         assert!(!Settings::default().rec_show_self, "Sky Shot stays hidden from captures by default");
+        assert!(Settings::default().rec_voice_clarity, "Voice Clarity defaults on for mic");
+        assert!(Settings::default().rec_mic_device.is_empty(), "mic device defaults to system default");
         let old: Settings = serde_json::from_str("{}").unwrap();
         assert!(!old.rec_show_self, "existing settings.json without recShowSelf keeps it off");
+        assert!(old.rec_voice_clarity, "existing settings.json without recVoiceClarity defaults it on");
         for (mac, free) in [(true, false), (false, true), (false, false)] {
             let (a, b) = default_hotkeys(mac, free);
             assert_ne!(crate::hotkeys::parse(a).ok(), crate::hotkeys::parse(b).ok());

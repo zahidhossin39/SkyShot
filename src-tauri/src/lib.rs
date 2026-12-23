@@ -81,10 +81,11 @@ fn open_settings_at(app: &AppHandle, page: Option<&str>) {
     {
         let handle = app.clone();
         win.on_window_event(move |event| {
-            if matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed)
-                && unpause_if_paused(&handle.state::<AppState>().hotkeys_paused)
-            {
-                hotkeys::register_all(&handle);
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed) {
+                record::stop_mic_meter();
+                if unpause_if_paused(&handle.state::<AppState>().hotkeys_paused) {
+                    hotkeys::register_all(&handle);
+                }
             }
         });
     }
@@ -681,6 +682,30 @@ async fn record_caps(app: AppHandle, window: WebviewWindow) -> Result<record::Re
     Ok(record::capabilities(&app))
 }
 
+/// Active microphones on this PC (Windows WASAPI; empty on other OSes).
+#[tauri::command]
+async fn record_mics(window: WebviewWindow) -> Result<Vec<recorder::MicDevice>, String> {
+    require_window(&window, &[WindowRole::Settings])?;
+    Ok(tauri::async_runtime::spawn_blocking(record::list_mics).await.unwrap_or_default())
+}
+
+/// Start the live mic input-level meter while Settings -> Recording is visible.
+#[tauri::command]
+async fn mic_meter_start(app: AppHandle, window: WebviewWindow, device_id: String, voice_clarity: bool) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Settings])?;
+    let dev = (!device_id.is_empty()).then_some(device_id);
+    let _ = tauri::async_runtime::spawn_blocking(move || record::start_mic_meter(&app, dev, voice_clarity)).await;
+    Ok(())
+}
+
+/// Stop the live mic input-level meter (tab changed, mic toggled off, or Settings closed).
+#[tauri::command]
+async fn mic_meter_stop(window: WebviewWindow) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Settings])?;
+    let _ = tauri::async_runtime::spawn_blocking(record::stop_mic_meter).await;
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RecordingSettings {
@@ -688,6 +713,8 @@ struct RecordingSettings {
     quality: recorder::Quality,
     max_height: u32,
     mic: bool,
+    mic_device: String,
+    voice_clarity: bool,
     system_audio: bool,
     cursor: bool,
     constant_fps: bool,
@@ -697,14 +724,16 @@ struct RecordingSettings {
 #[tauri::command]
 fn set_recording(app: AppHandle, window: WebviewWindow, r: RecordingSettings) -> Result<SettingsView, String> {
     require_window(&window, &[WindowRole::Settings])?;
-    if r.fps > 240 || r.max_height > 8640 {
-        return Err("That frame rate or size is out of range".into());
+    if r.fps > 240 || r.max_height > 8640 || r.mic_device.len() > 512 {
+        return Err("That recording setting is out of range".into());
     }
     settings::update(&app, |s| {
         s.rec_fps = r.fps;
         s.rec_quality = r.quality;
         s.rec_max_height = r.max_height;
         s.rec_mic = r.mic;
+        s.rec_mic_device = r.mic_device;
+        s.rec_voice_clarity = r.voice_clarity;
         s.rec_system_audio = r.system_audio;
         s.rec_cursor = r.cursor;
         s.rec_constant_fps = r.constant_fps;
@@ -778,6 +807,8 @@ struct SettingsView {
     rec_quality: recorder::Quality,
     rec_max_height: u32,
     rec_mic: bool,
+    rec_mic_device: String,
+    rec_voice_clarity: bool,
     rec_system_audio: bool,
     rec_cursor: bool,
     rec_constant_fps: bool,
@@ -814,6 +845,8 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         rec_quality: s.rec_quality,
         rec_max_height: s.rec_max_height,
         rec_mic: s.rec_mic,
+        rec_mic_device: s.rec_mic_device,
+        rec_voice_clarity: s.rec_voice_clarity,
         rec_system_audio: s.rec_system_audio,
         rec_cursor: s.rec_cursor,
         rec_constant_fps: s.rec_constant_fps,
@@ -1406,6 +1439,9 @@ pub fn run() {
             record_reveal,
             record_rename,
             record_caps,
+            record_mics,
+            mic_meter_start,
+            mic_meter_stop,
             set_recording,
             pick_rec_dir,
             open_rec_dir,
@@ -1428,6 +1464,7 @@ pub fn run() {
         .run(|_app, event| {
             // Quitting mid-recording still leaves a finished video.
             if let RunEvent::Exit = event {
+                record::stop_mic_meter();
                 record::finish_now();
             }
             // Keep running in the tray when the settings window closes.

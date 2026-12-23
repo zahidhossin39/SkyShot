@@ -17,8 +17,12 @@
         saveDirIsDefault: true, autostart: true, historyDays: 30, aiProvider: "claude", aiKeyHint: "",
         tapKey: "", tapSupported: true, tapAllowed: true,
         hotkeyRecord: "Ctrl+Alt+KeyR", recordActive: true, recDir: "C:/Users/me/Videos/Sky Shot",
-        recFps: 0, recQuality: "Standard", recMaxHeight: 0, recMic: true, recSystemAudio: true, recCursor: true, recConstantFps: true, recShowSelf: false,
+        recFps: 0, recQuality: "Standard", recMaxHeight: 0, recMic: true, recMicDevice: "", recVoiceClarity: true, recSystemAudio: true, recCursor: true, recConstantFps: true, recShowSelf: false,
       };
+      window.__mics = [
+        { id: "mic-1", name: "Microphone Array (Realtek Audio)", isDefault: true },
+        { id: "mic-2", name: "Shure MV7 USB Microphone", isDefault: false },
+      ];
       // What record_caps returns: the owner's laptop as probed (Intel UHD 620). window.__caps overrides.
       window.__caps = {
         supported: true, encoder: "Intel® Quick Sync Video H.264 Encoder MFT", hardware: true, max: [4096, 2304],
@@ -56,6 +60,8 @@
           if (cmd === "install_update") return new Promise((r) => (window.__install = r));
           if (cmd === "get_pinning") return false;
           if (cmd === "record_caps") return window.__caps;
+          if (cmd === "record_mics") return window.__mics;
+          if (cmd === "mic_meter_start" || cmd === "mic_meter_stop") return null;
           if (cmd === "history_list") return { entries: window.__entries };
           if (cmd === "history_delete") return void (window.__entries = window.__entries.filter((e) => e.id !== args.id));
           if (cmd === "history_rename") {
@@ -68,7 +74,7 @@
           }
           if (cmd === "set_recording") {
             const r = args.r;
-            return Object.assign(view, { recFps: r.fps, recQuality: r.quality, recMaxHeight: r.maxHeight, recMic: r.mic, recSystemAudio: r.systemAudio, recCursor: r.cursor, recConstantFps: r.constantFps, recShowSelf: r.showSelf });
+            return Object.assign(view, { recFps: r.fps, recQuality: r.quality, recMaxHeight: r.maxHeight, recMic: r.mic, recMicDevice: r.micDevice, recVoiceClarity: r.voiceClarity, recSystemAudio: r.systemAudio, recCursor: r.cursor, recConstantFps: r.constantFps, recShowSelf: r.showSelf });
           }
           return null;
         },
