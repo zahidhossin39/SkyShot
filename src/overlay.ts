@@ -28,7 +28,7 @@ import {
   type Rect,
 } from "./annotate";
 import { findActions, findSensitive, type Action, type Word } from "./detect";
-import { beautifyPolyline, OneEuroFilter, recognize, resized, snapAngle, type InkPoint, type PenStyle, type Shape } from "./ink";
+import { beautifyPolyline, OneEuroFilter, recognize, resized, smoothStroke, snapAngle, type InkPoint, type PenStyle, type Shape } from "./ink";
 import { contrast, format, FORMATS, grade, type Format, type RGB } from "./color";
 import { blurRgba, supportsCssBlur } from "./blur";
 import { isPrimaryMod, primaryModLabel, rewriteTooltipKey } from "./platform";
@@ -528,7 +528,10 @@ function updateChrome() {
 
   const showBar = has && mode === "capture" && !drag && !smart;
   toolbar.hidden = !showBar;
-  if (!showBar) hideTip();
+  if (!showBar) {
+    hideTip();
+    hideOptInfo();
+  }
   if (showBar && sel) {
     toolbar.querySelectorAll<HTMLButtonElement>("[data-tool]").forEach((b) =>
       b.classList.toggle("active", b.dataset.tool === tool),
@@ -664,19 +667,83 @@ function setHint(html: string | null) {
 // Hover tooltip: name, shortcut and what the button does. The first hover waits a
 // beat; sliding along the bar after that shows each tip instantly.
 const tip = $("tip");
+const optInfo = $("opt-info");
+let optInfoOpen: "pen" | "arrow" | null = null;
 let tipTimer = 0;
 let tipHiddenAt = 0;
 
+const OPT_INFO_ITEMS: Record<"pen" | "arrow", [string, string][]> = {
+  pen: [
+    ["Auto-clean", "Turns rough curves into silky arcs, and circles, boxes, lines or sharp turns into crisp shapes as soon as you let go. Turn off for raw freehand."],
+    ["Ink / Steady", "Ink tapers naturally with speed or stylus pressure; Steady draws a uniform fineliner width."],
+    ["Thickness & Opacity", "Adjusts new strokes or the selected stroke. Shortcuts: [ and ]."],
+  ],
+  arrow: [
+    ["Auto", "Drag straight or turn in any direction — each bend locks crisp and straight automatically."],
+    ["Curved", "Draws straight; drag the middle dot to bend it into a smooth curve."],
+    ["Elbow", "Clean 90° rounded corner; drag the middle dot to slide the bend."],
+  ],
+};
+
+function hideOptInfo() {
+  if (!optInfoOpen) return;
+  optInfoOpen = null;
+  optInfo.hidden = true;
+  toolbar.querySelectorAll<HTMLButtonElement>(".opt-info-btn").forEach((b) => b.setAttribute("aria-expanded", "false"));
+}
+
+function toggleOptInfo(kind: "pen" | "arrow", btn: HTMLButtonElement) {
+  if (optInfoOpen === kind) {
+    hideOptInfo();
+    return;
+  }
+  hideTip();
+  optInfoOpen = kind;
+  toolbar.querySelectorAll<HTMLButtonElement>(".opt-info-btn").forEach((b) => b.setAttribute("aria-expanded", String(b === btn)));
+  const dl = document.createElement("dl");
+  for (const [term, desc] of OPT_INFO_ITEMS[kind]) {
+    const dt = document.createElement("dt");
+    dt.textContent = term;
+    const dd = document.createElement("dd");
+    dd.textContent = desc;
+    const row = document.createElement("div");
+    row.append(dt, dd);
+    dl.append(row);
+  }
+  optInfo.replaceChildren(dl);
+  optInfo.hidden = false;
+  const host = btn.closest<HTMLElement>(".pen-opts, .arrow-opts") ?? btn;
+  const r = host.getBoundingClientRect();
+  const left = Math.max(8, Math.min(window.innerWidth - optInfo.offsetWidth - 8, r.right - optInfo.offsetWidth));
+  let top = r.top - optInfo.offsetHeight - 8;
+  if (top < 8) top = r.bottom + 8;
+  top = Math.max(8, Math.min(window.innerHeight - optInfo.offsetHeight - 8, top));
+  optInfo.style.left = `${left}px`;
+  optInfo.style.top = `${top}px`;
+}
+
 function showTip(btn: HTMLElement) {
+  if (optInfoOpen) return;
   $("tip-name").textContent = btn.dataset.name ?? "";
   $("tip-key").textContent = rewriteTooltipKey(btn.dataset.key ?? "");
   $("tip-desc").textContent = btn.dataset.desc ?? "";
   tip.hidden = false;
   const b = btn.getBoundingClientRect();
   const bar = toolbar.getBoundingClientRect();
+  // Never cover an open options bar sitting above the toolbar.
+  let anchorTop = bar.top;
+  let anchorBottom = bar.bottom;
+  for (const sel of [".pen-opts", ".arrow-opts", ".color-pop"]) {
+    const pop = toolbar.querySelector<HTMLElement>(sel);
+    if (pop && !pop.hidden) {
+      const pr = pop.getBoundingClientRect();
+      anchorTop = Math.min(anchorTop, pr.top);
+      anchorBottom = Math.max(anchorBottom, pr.bottom);
+    }
+  }
   const left = Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 8, b.left + b.width / 2 - tip.offsetWidth / 2));
-  let top = bar.top - tip.offsetHeight - 8;
-  if (top < 8) top = bar.bottom + 8;
+  let top = anchorTop - tip.offsetHeight - 8;
+  if (top < 8) top = anchorBottom + 8;
   top = Math.max(8, Math.min(window.innerHeight - tip.offsetHeight - 8, top));
   tip.style.left = `${left}px`;
   tip.style.top = `${top}px`;
@@ -843,6 +910,7 @@ function reset() {
   strip.hidden = true;
   setHint(null);
   hideTip();
+  hideOptInfo();
   // Shrink canvases so a hidden overlay doesn't hold a full screenshot in memory.
   view.width = view.height = ui.width = ui.height = base.width = base.height = 1;
   W = H = 0;
@@ -860,6 +928,7 @@ const LEAVE_MS = 110;
  * doesn't snap. Only the chrome fades: the frozen screenshot underneath matches the real screen. */
 async function leave() {
   hideTip();
+  hideOptInfo();
   document.body.classList.add("leaving");
   await new Promise((r) => setTimeout(r, LEAVE_MS));
 }
@@ -1552,6 +1621,7 @@ function setTool(t: Tool) {
   tool = t;
   picking = false;
   colorOpen = false;
+  hideOptInfo();
   picked = -1;
   pickedOp = null;
   if (t !== "select") closeText(); // the Live Text layer would catch the drag
@@ -1929,12 +1999,25 @@ function endStroke() {
   clearTimeout(holdTimer);
   const n = penNote();
   if (penAuto && n && !n.shape && !drag.snap && !drag.straight && n.pts.length >= 4) {
-    // Instant auto-clean on release: turn rough circles, boxes, lines, and multi-bend turns
-    // into crisp geometric shapes in < 1 ms without needing to hold still.
-    const shape = recognize(n.pts.map(([x, y]) => ({ x, y })), 32 * scale(), true);
+    // Instant auto-clean on release: snap rough circles, boxes, lines, arcs, and sharp turns
+    // into crisp geometric shapes, and smooth any other freehand stroke into a silky spline.
+    // Push a snapshot first so one Ctrl+Z reverts just the cleanup back to the raw stroke.
+    const rawPts = n.pts.map(([x, y]) => ({ x, y }));
+    const shape = recognize(rawPts, 32 * scale(), true);
     if (shape) {
-      n.pts = shape.pts.map((q) => [q.x, q.y, 0.5]);
-      n.shape = true;
+      snapshot();
+      notes[notes.length - 1] = { ...n, pts: shape.pts.map((q) => [q.x, q.y, 0.5]), shape: true };
+    } else {
+      const silky = smoothStroke(rawPts, scale());
+      if (silky !== rawPts) {
+        snapshot();
+        const lastRaw = n.pts.length - 1;
+        const lastSilky = Math.max(1, silky.length - 1);
+        notes[notes.length - 1] = {
+          ...n,
+          pts: silky.map((q, i) => [q.x, q.y, n.pen ? n.pts[Math.round((i / lastSilky) * lastRaw)][2] : 0.5]),
+        };
+      }
     }
   }
   livePredicted = [];
@@ -1997,6 +2080,7 @@ window.addEventListener("keydown", (e) => {
     updateChrome();
     return void e.preventDefault();
   }
+  if (e.key === "Escape" && optInfoOpen) return void hideOptInfo();
   if (e.key === "Escape" && colorOpen) return void toggleColors(false);
   if (e.key === "Escape" && (picking || !strip.hidden)) {
     dismissSwatches();
@@ -2060,6 +2144,12 @@ window.addEventListener("keydown", (e) => {
 toolbar.addEventListener("click", (e) => {
   const btn = (e.target as HTMLElement).closest("button");
   if (!btn) return;
+  if (btn.dataset.optInfo === "pen" || btn.dataset.optInfo === "arrow") {
+    e.stopPropagation();
+    toggleOptInfo(btn.dataset.optInfo, btn);
+    return;
+  }
+  hideOptInfo();
   if (btn.dataset.tool) return setTool(btn.dataset.tool as Tool);
   switch (btn.dataset.action) {
     case "undo": return undo();
@@ -2091,6 +2181,8 @@ toolbar.addEventListener("mousedown", (e) => {
   e.stopPropagation();
   hideTip();
 });
+optInfo.addEventListener("mousedown", (e) => e.stopPropagation());
+ui.addEventListener("pointerdown", () => hideOptInfo(), true);
 panel.addEventListener("mousedown", (e) => e.stopPropagation());
 smartbar.addEventListener("mousedown", (e) => e.stopPropagation());
 noteInput.addEventListener("mousedown", (e) => e.stopPropagation());

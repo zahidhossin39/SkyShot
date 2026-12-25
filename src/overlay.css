@@ -593,6 +593,56 @@ button.chip {
   color: var(--bar-fg);
 }
 
+#toolbar button.opt-info-btn {
+  min-width: 26px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--bar-muted);
+}
+
+#toolbar button.opt-info-btn:hover,
+#toolbar button.opt-info-btn[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+}
+
+#toolbar button.opt-info-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+#opt-info {
+  position: fixed;
+  z-index: 4;
+  max-width: 290px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--bar-raised);
+  color: var(--bar-fg);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  line-height: 1.45;
+  animation: fade 90ms ease-out;
+}
+
+#opt-info dl {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+#opt-info dt {
+  font-weight: 600;
+  color: var(--accent);
+}
+
+#opt-info dd {
+  margin: 1px 0 0;
+  color: var(--bar-muted);
+}
+
 /* Text note being typed. Same font/spacing as annotate.ts draws it, so nothing jumps on Enter. */
 #note-input {
   position: fixed;

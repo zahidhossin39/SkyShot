@@ -9,7 +9,7 @@ type Point = { x: number; y: number };
 /** [x, y, pressure] in physical pixels. */
 export type InkPoint = [number, number, number];
 export type PenStyle = "ink" | "steady";
-export type Shape = { kind: "line" | "rect" | "ellipse" | "polyline"; pts: Point[] };
+export type Shape = { kind: "line" | "rect" | "ellipse" | "curve" | "polyline"; pts: Point[] };
 
 /** Adaptive low-pass filter (Casiez et al.): damps slow hand wobble without lagging fast moves. */
 class LowPass {
@@ -269,11 +269,115 @@ export function beautifyPolyline(raw: Point[], s: number): Point[] {
   return merged.length >= 2 ? merged : [raw[0], raw[raw.length - 1]];
 }
 
+/** Closed-form least-squares fit of a single smooth quadratic Bézier curve B(t) through `pts`,
+ * anchored at `pts[0]` and `pts[last]`. Returns sampled smooth points and mean fit error (px). */
+function fitQuadCurve(pts: Point[]): { pts: Point[]; err: number } | null {
+  if (pts.length < 4) return null;
+  const n = pts.length;
+  const cum = new Float64Array(n);
+  for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + dist(pts[i - 1], pts[i]);
+  const total = cum[n - 1];
+  if (total < 1) return null;
+
+  const p0 = pts[0];
+  const p2 = pts[n - 1];
+  let numX = 0;
+  let numY = 0;
+  let denom = 0;
+  for (let i = 1; i < n - 1; i++) {
+    const t = cum[i] / total;
+    const mt = 1 - t;
+    const w = 2 * mt * t;
+    const rx = pts[i].x - mt * mt * p0.x - t * t * p2.x;
+    const ry = pts[i].y - mt * mt * p0.y - t * t * p2.y;
+    numX += w * rx;
+    numY += w * ry;
+    denom += w * w;
+  }
+  if (denom < 1e-6) return null;
+  const ctrl = { x: numX / denom, y: numY / denom };
+  // Reject wild control points (self-looping scribbles).
+  const mid = { x: (p0.x + p2.x) / 2, y: (p0.y + p2.y) / 2 };
+  if (dist(ctrl, mid) > total * 1.5) return null;
+
+  let errSum = 0;
+  for (let i = 0; i < n; i++) {
+    const t = cum[i] / total;
+    const mt = 1 - t;
+    const bx = mt * mt * p0.x + 2 * mt * t * ctrl.x + t * t * p2.x;
+    const by = mt * mt * p0.y + 2 * mt * t * ctrl.y + t * t * p2.y;
+    errSum += Math.hypot(pts[i].x - bx, pts[i].y - by);
+  }
+  const steps = 36;
+  const sampled: Point[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const mt = 1 - t;
+    sampled.push({
+      x: mt * mt * p0.x + 2 * mt * t * ctrl.x + t * t * p2.x,
+      y: mt * mt * p0.y + 2 * mt * t * ctrl.y + t * t * p2.y,
+    });
+  }
+  return { pts: sampled, err: errSum / n };
+}
+
+/** True when every interior vertex of `poly` is a real sharp corner in `pts` (straight legs
+ * meeting at a concentrated bend) rather than chords approximating a smooth arc or S-curve. */
+function hasSharpCorners(pts: Point[], poly: Point[]): boolean {
+  if (poly.length < 3) return false;
+  // Map each polyline vertex to its nearest monotonic index in `pts`.
+  const idxs: number[] = [0];
+  let cursor = 0;
+  for (let k = 1; k < poly.length - 1; k++) {
+    let bestI = cursor;
+    let bestD = Infinity;
+    for (let i = cursor; i < pts.length; i++) {
+      const d = dist(pts[i], poly[k]);
+      if (d < bestD) {
+        bestD = d;
+        bestI = i;
+      }
+    }
+    idxs.push(bestI);
+    cursor = bestI;
+  }
+  idxs.push(pts.length - 1);
+
+  const turnAngle = (a: Point, b: Point, c: Point) => {
+    const a1 = Math.atan2(b.y - a.y, b.x - a.x);
+    const a2 = Math.atan2(c.y - b.y, c.x - b.x);
+    let d = Math.abs(a2 - a1);
+    if (d > Math.PI) d = 2 * Math.PI - d;
+    return d;
+  };
+
+  let sharpCount = 0;
+  for (let k = 1; k < poly.length - 1; k++) {
+    const i0 = idxs[k - 1];
+    const ik = idxs[k];
+    const i1 = idxs[k + 1];
+    const fullTurn = turnAngle(poly[k - 1], poly[k], poly[k + 1]);
+    if (fullTurn < (32 * Math.PI) / 180) return false;
+    // Compare the turn over the inner 35% of each adjacent leg against the full leg-to-leg turn:
+    // on a sharp corner the legs are straight (~0.85-1.0); on a smooth arc/S-curve it's ~0.25-0.45.
+    const preI = Math.max(i0, Math.round(ik - (ik - i0) * 0.35));
+    const postI = Math.min(i1, Math.round(ik + (i1 - ik) * 0.35));
+    if (preI === ik || postI === ik) {
+      sharpCount++;
+      continue;
+    }
+    const localTurn = turnAngle(pts[preI], pts[ik], pts[postI]);
+    if (localTurn >= fullTurn * 0.65) sharpCount++;
+  }
+  return sharpCount === poly.length - 2;
+}
+
 /** Clean shape for a rough stroke, or null if it doesn't look like one. `min` = shortest stroke
  * worth snapping (physical px).
  * - Line: the ends are nearly as far apart as the path is long.
  * - Closed (ends meet within 38% of size): box/square if near all 4 corners, circle/ellipse if round.
- * - Multi-bend polyline (when `allowPolyline` is true): crisp straight turns that closely fit the stroke. */
+ * - Open curve or multi-bend polyline (when `allowPolyline` is true): compares a smooth quadratic
+ *   Bézier curve against a crisp straight-corner polyline and picks whichever truly fits your stroke. */
 export function recognize(pts: Point[], min: number, allowPolyline = false): Shape | null {
   if (pts.length < 2) return null;
   let len = 0;
@@ -288,7 +392,13 @@ export function recognize(pts: Point[], min: number, allowPolyline = false): Sha
   const a = pts[0];
   const b = pts[pts.length - 1];
   if (len < min) return null;
-  if (dist(a, b) / len > 0.9) return { kind: "line", pts: [a, level(a, b)] };
+  let maxLineDev = 0;
+  for (const p of pts) {
+    const d = perpDist(p, a, b);
+    if (d > maxLineDev) maxLineDev = d;
+  }
+  const straightEnough = !allowPolyline || maxLineDev <= Math.max(8, 0.055 * len);
+  if (dist(a, b) / len > 0.9 && straightEnough) return { kind: "line", pts: [a, level(a, b)] };
 
   const [x0, x1, y0, y1] = boundsOf(pts);
   const w = x1 - x0;
@@ -343,8 +453,8 @@ export function recognize(pts: Point[], min: number, allowPolyline = false): Sha
   if (allowPolyline) {
     const s = Math.max(0.5, min / 40);
     const poly = beautifyPolyline(pts, s);
+    let polyErr = Infinity;
     if (poly.length >= 3 && poly.length <= 7) {
-      // Ensure the raw stroke actually hugs the straight segments (don't flatten wavy doodles/signatures).
       let errSum = 0;
       for (const p of pts) {
         let best = Infinity;
@@ -354,11 +464,201 @@ export function recognize(pts: Point[], min: number, allowPolyline = false): Sha
         }
         errSum += best;
       }
-      if (errSum / pts.length < 0.25 * min) return { kind: "polyline", pts: poly };
+      polyErr = errSum / pts.length;
     }
+
+    const curve = fitQuadCurve(pts);
+    const curveOk = curve !== null && curve.err < Math.max(0.22 * min, Math.min(0.4 * min, 0.028 * len));
+    const polyOk = polyErr < 0.22 * min && hasSharpCorners(pts, poly);
+
+    if (curveOk && polyOk) {
+      // Smooth continuous arc vs deliberate sharp corner(s).
+      const curveBias = poly.length === 3 ? 1.15 : 0.75;
+      if (curve.err <= polyErr * curveBias) return { kind: "curve", pts: curve.pts };
+      return { kind: "polyline", pts: poly };
+    }
+    if (curveOk) return { kind: "curve", pts: curve.pts };
+    if (polyOk) return { kind: "polyline", pts: poly };
   }
 
   return null;
+}
+
+/** Resample a path at roughly uniform arc-length spacing so slow/fast mouse speed doesn't bias smoothing. */
+function resample(pts: Point[], step: number): Point[] {
+  if (pts.length < 2) return pts;
+  const out: Point[] = [pts[0]];
+  let carry = 0;
+  for (let i = 1; i < pts.length; i++) {
+    let a = pts[i - 1];
+    const b = pts[i];
+    let seg = dist(a, b);
+    while (carry + seg >= step && seg > 1e-6) {
+      const t = (step - carry) / seg;
+      a = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+      out.push(a);
+      seg = dist(a, b);
+      carry = 0;
+    }
+    carry += seg;
+  }
+  const last = pts[pts.length - 1];
+  if (dist(out[out.length - 1], last) > 0.5) out.push(last);
+  return out;
+}
+
+/** Centripetal Catmull-Rom point between p1 and p2 at u in [0, 1]. Never overshoots or loops. */
+function catmullRomPoint(p0: Point, p1: Point, p2: Point, p3: Point, u: number): Point {
+  const alpha = 0.5;
+  const dt = (a: Point, b: Point) => Math.max(1e-4, Math.pow(dist(a, b), alpha));
+  const t0 = 0;
+  const t1 = t0 + dt(p0, p1);
+  const t2 = t1 + dt(p1, p2);
+  const t3 = t2 + dt(p2, p3);
+  const t = t1 + u * (t2 - t1);
+  const lerp = (a: Point, b: Point, ta: number, tb: number): Point => {
+    const f = (t - ta) / Math.max(1e-6, tb - ta);
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+  };
+  const a1 = lerp(p0, p1, t0, t1);
+  const a2 = lerp(p1, p2, t1, t2);
+  const a3 = lerp(p2, p3, t2, t3);
+  const b1 = lerp(a1, a2, t0, t2);
+  const b2 = lerp(a2, a3, t1, t3);
+  return lerp(b1, b2, t1, t2);
+}
+
+/** Trim tiny mouse click-down / lift-up hooks (<= 14*s px turning > 55° right at the ends). */
+function trimEndHooks(pts: Point[], s: number): Point[] {
+  if (pts.length < 6) return pts;
+  const maxHook = 14 * s;
+  const turn = (a: Point, b: Point, c: Point) => {
+    const a1 = Math.atan2(b.y - a.y, b.x - a.x);
+    const a2 = Math.atan2(c.y - b.y, c.x - b.x);
+    let d = Math.abs(a2 - a1);
+    if (d > Math.PI) d = 2 * Math.PI - d;
+    return d;
+  };
+  let start = 0;
+  let end = pts.length;
+  // Find a sharp flick within `maxHook` px of the start.
+  let acc = 0;
+  for (let i = 1; i < end - 3; i++) {
+    acc += dist(pts[i - 1], pts[i]);
+    if (acc > maxHook) break;
+    if (turn(pts[0], pts[i], pts[i + 2]) > (55 * Math.PI) / 180) {
+      start = i;
+      break;
+    }
+  }
+  // Find a sharp flick within `maxHook` px of the end.
+  acc = 0;
+  for (let i = end - 2; i > start + 2; i--) {
+    acc += dist(pts[i], pts[i + 1]);
+    if (acc > maxHook) break;
+    if (turn(pts[i - 2], pts[i], pts[end - 1]) > (55 * Math.PI) / 180) {
+      end = i + 1;
+      break;
+    }
+  }
+  return pts.slice(start, end);
+}
+
+/** Gentle 2-pass [0.25, 0.5, 0.25] smoothing on interior non-corner points to remove slow-mouse wobble. */
+function relaxPoints(pts: Point[], closed: boolean): Point[] {
+  if (pts.length < 4) return pts;
+  const n = pts.length;
+  const turn = (a: Point, b: Point, c: Point) => {
+    const a1 = Math.atan2(b.y - a.y, b.x - a.x);
+    const a2 = Math.atan2(c.y - b.y, c.x - b.x);
+    let d = Math.abs(a2 - a1);
+    if (d > Math.PI) d = 2 * Math.PI - d;
+    return d;
+  };
+  let cur = pts;
+  for (let pass = 0; pass < 2; pass++) {
+    const next = cur.map((p) => ({ ...p }));
+    const from = closed ? 0 : 1;
+    const to = closed ? n : n - 1;
+    for (let i = from; i < to; i++) {
+      const prev = cur[(i - 1 + n) % n];
+      const self = cur[i];
+      const after = cur[(i + 1) % n];
+      // Preserve sharp deliberate corners.
+      if (turn(prev, self, after) > (75 * Math.PI) / 180) continue;
+      next[i] = {
+        x: 0.25 * prev.x + 0.5 * self.x + 0.25 * after.x,
+        y: 0.25 * prev.y + 0.5 * self.y + 0.25 * after.y,
+      };
+    }
+    cur = next;
+  }
+  return cur;
+}
+
+/** Smooth any freehand stroke (waves, S-curves, swoops, closed loops) into a silky centripetal
+ * Catmull-Rom spline while trimming tiny mouse click hooks and keeping sharp corners (> 75°) crisp. */
+export function smoothStroke(pts: Point[], s: number): Point[] {
+  if (pts.length < 4) return pts;
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) total += dist(pts[i - 1], pts[i]);
+  if (total < 12 * s) return pts;
+
+  const closed = dist(pts[0], pts[pts.length - 1]) <= Math.min(22 * s, total * 0.08) && total >= 40 * s;
+
+  // 1. Uniformly resample, trim tiny mouse click-down/lift hooks on open strokes, and run a
+  //    2-pass corner-preserving relaxation to remove slow-mouse wobble.
+  let even = resample(pts, Math.max(5 * s, 4));
+  if (!closed) even = trimEndHooks(even, s);
+  else if (even.length > 3 && dist(even[0], even[even.length - 1]) < 6 * s) even = even.slice(0, -1);
+  const relaxed = relaxPoints(even, closed);
+
+  // 2. Strip micro-jitter bumps with RDP.
+  const eps = Math.max(4.5 * s, Math.min(9.5 * s, total * 0.014));
+  let ctrl = rdp(closed ? [...relaxed, relaxed[0]] : relaxed, eps);
+  if (closed && ctrl.length > 3 && dist(ctrl[0], ctrl[ctrl.length - 1]) < 8 * s) {
+    ctrl = ctrl.slice(0, -1);
+  }
+  if (ctrl.length < 3) return closed ? [...ctrl, ctrl[0]] : ctrl;
+
+  // 3. Detect sharp deliberate corners so we don't round them off.
+  const m = ctrl.length;
+  const isCorner = new Array<boolean>(m).fill(false);
+  const from = closed ? 0 : 1;
+  const to = closed ? m : m - 1;
+  for (let i = from; i < to; i++) {
+    const prev = ctrl[(i - 1 + m) % m];
+    const self = ctrl[i];
+    const after = ctrl[(i + 1) % m];
+    const a1 = Math.atan2(self.y - prev.y, self.x - prev.x);
+    const a2 = Math.atan2(after.y - self.y, after.x - self.x);
+    let diff = Math.abs(a2 - a1);
+    if (diff > Math.PI) diff = 2 * Math.PI - diff;
+    if (diff > (75 * Math.PI) / 180) isCorner[i] = true;
+  }
+
+  // 4. Sample silky centripetal Catmull-Rom spans (wrapping smoothly if closed).
+  const out: Point[] = [ctrl[0]];
+  const spans = closed ? m : m - 1;
+  for (let i = 0; i < spans; i++) {
+    const i1 = i;
+    const i2 = (i + 1) % m;
+    const p1 = ctrl[i1];
+    const p2 = ctrl[i2];
+    const p0 =
+      (!closed && i1 === 0) || isCorner[i1]
+        ? { x: 2 * p1.x - p2.x, y: 2 * p1.y - p2.y }
+        : ctrl[(i1 - 1 + m) % m];
+    const p3 =
+      (!closed && i2 === m - 1) || isCorner[i2]
+        ? { x: 2 * p2.x - p1.x, y: 2 * p2.y - p1.y }
+        : ctrl[(i2 + 1) % m];
+    const steps = Math.max(4, Math.min(20, Math.ceil(dist(p1, p2) / (5 * s))));
+    for (let k = 1; k <= steps; k++) {
+      out.push(catmullRomPoint(p0, p1, p2, p3, k / steps));
+    }
+  }
+  return out;
 }
 
 /** A snapped shape, resized by dragging on after the snap: a line's end follows the pointer;

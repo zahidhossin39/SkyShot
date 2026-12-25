@@ -1,7 +1,7 @@
 // Run: npm test
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { beautifyPolyline, OneEuroFilter, recognize, resized, snapAngle, strokePath } from "./ink.ts";
+import { beautifyPolyline, OneEuroFilter, recognize, resized, smoothStroke, snapAngle, strokePath } from "./ink.ts";
 
 type P = { x: number; y: number };
 // Repeatable hand wobble: up to ±amp px.
@@ -103,4 +103,73 @@ test("recognize with allowPolyline snaps sloppy circles and multi-bend paths, ke
   // Clean L-turn snaps to polyline.
   const lTurn = [...along({ x: 0, y: 0 }, { x: 150, y: 2 }, 15, 2), ...along({ x: 150, y: 2 }, { x: 152, y: 150 }, 15, 2)];
   assert.equal(recognize(lTurn, MIN, true)?.kind, "polyline");
+
+  // Gentle 45°, quarter 90°, and wide 135° sweeping arcs all snap to silky curves (never straight lines or jagged polygons).
+  const mkArc = (deg: number, r: number, n: number) =>
+    Array.from({ length: n }, (_, i) => {
+      const t = (i / (n - 1)) * ((deg * Math.PI) / 180);
+      return { x: 100 + r * Math.cos(t) + wobble(2), y: 260 - r * Math.sin(t) + wobble(2) };
+    });
+  for (const [deg, r, n] of [
+    [45, 220, 25],
+    [90, 160, 32],
+    [135, 140, 35],
+    [90, 160, 5],
+  ] as const) {
+    const curved = recognize(mkArc(deg, r, n), MIN, true);
+    assert.equal(curved?.kind, "curve", `${deg}° arc (${n} pts) should snap to a smooth curve`);
+    assert.ok((curved?.pts.length ?? 0) > 20, "smooth curve should be densely sampled");
+  }
+
+  // Semicircle and smooth S-curve are never chopped into jagged polylines.
+  assert.notEqual(recognize(mkArc(180, 120, 40), MIN, true)?.kind, "polyline");
+  const sCurve = Array.from({ length: 40 }, (_, i) => ({ x: i * 6, y: 100 + Math.sin((i / 39) * Math.PI * 2) * 50 }));
+  assert.equal(recognize(sCurve, MIN, true), null);
+
+  // Multi-turn staircase (down -> left -> down -> right) still snaps to crisp polyline.
+  const stair = [
+    ...along({ x: 300, y: 100 }, { x: 302, y: 200 }, 12, 2),
+    ...along({ x: 302, y: 200 }, { x: 150, y: 202 }, 12, 2),
+    ...along({ x: 150, y: 202 }, { x: 148, y: 340 }, 12, 2),
+    ...along({ x: 148, y: 340 }, { x: 260, y: 338 }, 12, 2),
+  ];
+  assert.equal(recognize(stair, MIN, true)?.kind, "polyline");
+
+  // Multi-hump sine wave stays raw freehand (null) in recognize, and smoothStroke removes jitter cleanly.
+  const wave = Array.from({ length: 60 }, (_, i) => ({ x: i * 5, y: 100 + Math.sin(i * 0.45) * 40 }));
+  assert.equal(recognize(wave, MIN, true), null);
+
+  const jitteryWave = wave.map((p) => ({ x: p.x + wobble(3), y: p.y + wobble(3) }));
+  const silky = smoothStroke(jitteryWave, 1);
+  assert.ok(silky.length >= 10 && silky.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)));
+  // Endpoints stay near the user's stroke.
+  assert.ok(Math.hypot(silky[0].x - jitteryWave[0].x, silky[0].y - jitteryWave[0].y) < 15);
+
+  // Mouse click-down hook (8 px sharp 90° flick at the start) is trimmed away cleanly.
+  const hooked = [{ x: 0, y: 8 }, { x: 0, y: 0 }, ...along({ x: 0, y: 0 }, { x: 180, y: 40 }, 24, 0.5)];
+  const unhooked = smoothStroke(hooked, 1);
+  assert.ok(unhooked[0].y < 5, `start click hook should be trimmed, got y=${unhooked[0].y}`);
+
+  // Irregular closed loop (peanut/cloud) wraps smoothly with matching start and end.
+  const loop = Array.from({ length: 48 }, (_, i) => {
+    const t = (i / 47) * Math.PI * 2;
+    const r = 70 + 25 * Math.cos(3 * t);
+    return { x: 200 + r * Math.cos(t), y: 200 + r * Math.sin(t) };
+  });
+  const smoothLoop = smoothStroke(loop, 1);
+  assert.ok(
+    Math.hypot(smoothLoop[0].x - smoothLoop[smoothLoop.length - 1].x, smoothLoop[0].y - smoothLoop[smoothLoop.length - 1].y) < 1,
+    "closed loop should close seamlessly without a seam gap",
+  );
+
+  // Open 330° "C" curve (36 px gap) stays open instead of being sealed shut.
+  const openC = Array.from({ length: 48 }, (_, i) => {
+    const t = (i / 47) * ((330 * Math.PI) / 180);
+    return { x: 200 + 70 * Math.cos(t), y: 200 + 70 * Math.sin(t) };
+  });
+  const smoothC = smoothStroke(openC, 1);
+  assert.ok(
+    Math.hypot(smoothC[0].x - smoothC[smoothC.length - 1].x, smoothC[0].y - smoothC[smoothC.length - 1].y) > 25,
+    "open C curve should stay open",
+  );
 });
