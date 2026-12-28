@@ -21,6 +21,7 @@ type SettingsView = {
   saveDir: string;
   saveDirIsDefault: boolean;
   autostart: boolean;
+  storeManaged: boolean;
   historyDays: number;
   aiProvider: "claude" | "gemini";
   aiKeyHint: string;
@@ -120,6 +121,11 @@ function render(v: SettingsView) {
   $("save-dir").title = v.saveDir;
   $("reset-dir").hidden = v.saveDirIsDefault;
   $<HTMLInputElement>("autostart").checked = v.autostart;
+  if (v.storeManaged) {
+    updateBtn.hidden = true;
+    rail.hidden = true;
+    updateStatus.textContent = "Managed automatically by Microsoft Store.";
+  }
   const days = $<HTMLSelectElement>("history-days");
   // A value set outside the presets (hand-edited settings.json) still shows up.
   if (![...days.options].some((o) => o.value === String(v.historyDays))) {
@@ -912,9 +918,9 @@ updateBtn.addEventListener("click", async () => {
 // Look for a new version right after opening, so the sidebar button shows within a second or
 // two (owner, 2026-12-06: like Silent Voice). Quiet: no spinner, nothing shown if it fails.
 setTimeout(async () => {
-  if (updateBtn.dataset.state !== "idle") return; // the user already pressed Check
+  if (current?.storeManaged || updateBtn.dataset.state !== "idle") return; // Store-managed or user pressed Check
   try {
     const u = await invoke<{ version: string; manual: boolean } | null>("check_update");
-    if (u && updateBtn.dataset.state === "idle") showAvailable(u);
+    if (u && !current?.storeManaged && updateBtn.dataset.state === "idle") showAvailable(u);
   } catch {}
 }, 400);

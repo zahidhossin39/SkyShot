@@ -38,6 +38,8 @@ tauri-plugin-drag = "2.1.1"
 # Windows built-in OCR (Windows.Media.Ocr). Same version Tauri already pulls in.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
+  "ApplicationModel",
+  "ApplicationModel_Activation",
   "Foundation",
   "Foundation_Collections",
   "Globalization",

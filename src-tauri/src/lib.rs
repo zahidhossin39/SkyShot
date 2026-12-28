@@ -791,6 +791,8 @@ struct SettingsView {
     save_dir: String,
     save_dir_is_default: bool,
     autostart: bool,
+    /// True when installed from Microsoft Store (MSIX): updates are handled by the Store.
+    store_managed: bool,
     history_days: u32,
     ai_provider: String,
     /// Double-tap key ("" = off), whether this system can do it (not Wayland), and whether
@@ -832,7 +834,8 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         prtsc_offer: cfg!(windows) && s.hotkey_capture != "PrintScreen",
         save_dir: settings::save_dir(app, &s).display().to_string(),
         save_dir_is_default: s.save_dir.is_empty(),
-        autostart: app.autolaunch().is_enabled().unwrap_or(false),
+        autostart: autostart_is_enabled(app),
+        store_managed: os::is_msix_packaged(),
         history_days: s.history_days,
         ai_key_hint: ai::key(&s.ai_provider).map(|k| ai::hint(&k)).unwrap_or_default(),
         ai_provider: s.ai_provider,
@@ -996,9 +999,22 @@ fn set_ai(app: AppHandle, window: WebviewWindow, provider: String, key: Option<S
     Ok(settings_view(&app))
 }
 
+fn autostart_is_enabled(app: &AppHandle) -> bool {
+    #[cfg(windows)]
+    if os::is_msix_packaged() {
+        return os::msix_autostart_enabled();
+    }
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
 #[tauri::command]
 fn set_autostart(app: AppHandle, window: WebviewWindow, enabled: bool) -> Result<SettingsView, String> {
     require_window(&window, &[WindowRole::Settings])?;
+    #[cfg(windows)]
+    if os::is_msix_packaged() {
+        os::msix_set_autostart(enabled)?;
+        return Ok(settings_view(&app));
+    }
     let al = app.autolaunch();
     if enabled {
         enable_autostart(&app)?;
@@ -1084,6 +1100,13 @@ fn launched_at_sign_in(mut args: impl Iterator<Item = String>) -> bool {
 /// A screenshot tool is only useful if its shortcuts work right after sign-in, so a fresh install
 /// starts with the computer (Settings turns it off). Not from a dev build or a packaged launch.
 fn enable_autostart_by_default(app: &AppHandle) {
+    #[cfg(windows)]
+    if os::is_msix_packaged() {
+        if let Err(e) = os::msix_set_autostart(true) {
+            crate::log!("[autostart] MSIX startup task default enable skipped: {e}");
+        }
+        return;
+    }
     let Ok(exe) = std::env::current_exe() else { return };
     if is_stray_autostart_exe(&exe, std::env::var_os("APPIMAGE").is_some()) {
         return;
@@ -1096,6 +1119,9 @@ fn enable_autostart_by_default(app: &AppHandle) {
 /// Re-point autostart at the current install on launch (moving an AppImage or upgrading
 /// from "Sky Shot.desktop" -> "skyshot.desktop"), and keep AppImages runnable without FUSE 2.
 fn refresh_autostart(app: &AppHandle) {
+    if os::is_msix_packaged() {
+        return;
+    }
     let al = app.autolaunch();
     let Ok(exe) = std::env::current_exe() else { return };
     let stray = is_stray_autostart_exe(&exe, std::env::var_os("APPIMAGE").is_some());
@@ -1391,7 +1417,7 @@ pub fn run() {
             std::thread::spawn(move || history::prune(&h));
             // Started by the user (Start menu, desktop, installer): show Settings at once, so one
             // click opens the app. Started at sign-in: stay quietly in the tray.
-            if first_run || !launched_at_sign_in(std::env::args()) {
+            if first_run || (!launched_at_sign_in(std::env::args()) && !os::is_msix_startup_activation()) {
                 open_settings(handle);
             }
             if first_run {

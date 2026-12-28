@@ -19,13 +19,19 @@ pub struct Available {
 pub const RELEASES: &str = "https://github.com/zahidhossin39/SkyShot/releases/latest";
 
 /// On Linux only the AppImage can replace itself; .deb/.rpm installs belong to the package
-/// manager, and overwriting them would fight it.
+/// manager. On Windows Microsoft Store (MSIX) builds, the Store manages all updates.
 fn self_updating() -> bool {
+    if crate::os::is_msix_packaged() {
+        return false;
+    }
     !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_some()
 }
 
-/// The newer version, or None if this one is the latest.
+/// The newer version, or None if this one is the latest (or managed by Microsoft Store).
 pub async fn check(app: &AppHandle) -> Result<Option<Available>, String> {
+    if crate::os::is_msix_packaged() {
+        return Ok(None);
+    }
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     Ok(update.map(|u| Available { version: u.version, notes: u.body, manual: !self_updating() }))
 }
@@ -48,6 +54,9 @@ struct Progress {
 #[tauri::command]
 pub async fn install_update(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
     crate::require_window(&window, &[crate::WindowRole::Settings])?;
+    if crate::os::is_msix_packaged() {
+        return Err("Updates are managed automatically by Microsoft Store.".into());
+    }
     if !self_updating() {
         return crate::os::open(RELEASES);
     }
@@ -83,6 +92,9 @@ pub async fn install_update(app: AppHandle, window: tauri::WebviewWindow) -> Res
 
 /// Quiet check a little after start; a notification only when there is something new.
 pub fn check_on_start(app: &AppHandle) {
+    if crate::os::is_msix_packaged() {
+        return;
+    }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio_sleep().await;

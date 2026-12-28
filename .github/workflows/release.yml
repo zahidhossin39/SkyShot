@@ -72,3 +72,40 @@ jobs:
           updaterJsonPreferNsis: true
           # Manual test builds: keep the installers as run artifacts instead of a release.
           uploadWorkflowArtifacts: ${{ github.ref_type != 'tag' }}
+
+      # Microsoft Store MSIX package (built automatically once MS_STORE_* secrets are set).
+      - name: Build Microsoft Store MSIX
+        id: msix
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MS_STORE_IDENTITY_NAME: ${{ secrets.MS_STORE_IDENTITY_NAME }}
+          MS_STORE_PUBLISHER: ${{ secrets.MS_STORE_PUBLISHER }}
+          MS_STORE_PUBLISHER_DISPLAY_NAME: ${{ secrets.MS_STORE_PUBLISHER_DISPLAY_NAME }}
+        run: |
+          if (-not $env:MS_STORE_IDENTITY_NAME -or -not $env:MS_STORE_PUBLISHER -or -not $env:MS_STORE_PUBLISHER_DISPLAY_NAME) {
+            Write-Host "MS_STORE_* secrets not configured yet; skipping MSIX packaging."
+            "built=false" >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          powershell -ExecutionPolicy Bypass -File scripts\build-msix.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "built=true" >> $env:GITHUB_OUTPUT
+
+      - name: Upload MSIX to draft release
+        if: runner.os == 'Windows' && github.ref_type == 'tag' && steps.msix.outputs.built == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $msix = Get-ChildItem "src-tauri\target\release\bundle\msix\*.msix" | Select-Object -First 1
+          if ($msix) {
+            gh release upload "${{ github.ref_name }}" "$($msix.FullName)" --repo "${{ github.repository }}" --clobber
+          }
+
+      - name: Upload MSIX test artifact
+        if: runner.os == 'Windows' && github.ref_type != 'tag' && steps.msix.outputs.built == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: sky-shot-msix
+          path: src-tauri/target/release/bundle/msix/*.msix

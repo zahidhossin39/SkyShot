@@ -3,6 +3,94 @@
 
 use std::{path::Path, process::Command};
 
+/// True when running inside a Windows MSIX / Microsoft Store package.
+/// Store builds have updates managed by Microsoft Store and use WinRT `StartupTask`
+/// instead of the HKCU\...\Run registry key.
+pub fn is_msix_packaged() -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentPackageFullName(package_full_name_length: *mut u32, package_full_name: *mut u16) -> i32;
+        }
+        let mut len: u32 = 0;
+        // ERROR_INSUFFICIENT_BUFFER (122) or ERROR_SUCCESS (0) means the process has package identity;
+        // APPMODEL_ERROR_NO_PACKAGE (15700) means it is unpackaged (dev build or NSIS installer).
+        let rc = unsafe { GetCurrentPackageFullName(&mut len, std::ptr::null_mut()) };
+        rc == 122 || rc == 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// True when Windows launched this MSIX package via its `windows.startupTask` at sign-in.
+pub fn is_msix_startup_activation() -> bool {
+    #[cfg(windows)]
+    {
+        if !is_msix_packaged() {
+            return false;
+        }
+        use windows::ApplicationModel::{Activation::ActivationKind, AppInstance};
+        AppInstance::GetActivatedEventArgs()
+            .and_then(|a| a.Kind())
+            .is_ok_and(|k| k == ActivationKind::StartupTask)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+const MSIX_STARTUP_TASK_ID: &str = "SkyShotStartup";
+
+/// Current state of the MSIX `StartupTask` ("Start when you sign in").
+#[cfg(windows)]
+pub fn msix_autostart_enabled() -> bool {
+    use windows::ApplicationModel::{StartupTask, StartupTaskState};
+    let Ok(op) = StartupTask::GetAsync(&windows::core::HSTRING::from(MSIX_STARTUP_TASK_ID)) else {
+        return false;
+    };
+    op.join()
+        .and_then(|t| t.State())
+        .is_ok_and(|s| s == StartupTaskState::Enabled || s == StartupTaskState::EnabledByPolicy)
+}
+
+/// Enables or disables the MSIX `StartupTask` so Settings stays in sync with Windows Startup Apps.
+#[cfg(windows)]
+pub fn msix_set_autostart(enabled: bool) -> Result<(), String> {
+    use windows::ApplicationModel::{StartupTask, StartupTaskState};
+    let task = StartupTask::GetAsync(&windows::core::HSTRING::from(MSIX_STARTUP_TASK_ID))
+        .and_then(|op| op.join())
+        .map_err(|e| format!("Couldn't read Windows startup task: {}", e.message()))?;
+    if enabled {
+        match task.State().map_err(|e| e.message())? {
+            StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy => Ok(()),
+            StartupTaskState::DisabledByUser => {
+                Err("Turn Sky Shot back on in Windows Settings → Apps → Startup.".into())
+            }
+            StartupTaskState::DisabledByPolicy => {
+                Err("Startup apps are turned off by your Windows group policy.".into())
+            }
+            _ => {
+                let state = task
+                    .RequestEnableAsync()
+                    .and_then(|op| op.join())
+                    .map_err(|e| format!("Couldn't enable startup task: {}", e.message()))?;
+                if state == StartupTaskState::Enabled || state == StartupTaskState::EnabledByPolicy {
+                    Ok(())
+                } else {
+                    Err("Turn Sky Shot on in Windows Settings → Apps → Startup.".into())
+                }
+            }
+        }
+    } else {
+        task.Disable().map_err(|e| format!("Couldn't disable startup task: {}", e.message()))
+    }
+}
+
 fn spawn(cmd: &mut Command) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if let Some(appdir) = std::env::var_os("APPDIR") {
@@ -129,6 +217,12 @@ pub fn trash(file: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unpackaged_test_process_is_not_msix_packaged() {
+        assert!(!is_msix_packaged());
+        assert!(!is_msix_startup_activation());
+    }
 
     #[test]
     fn appimage_paths_are_stripped_from_children() {

@@ -311,6 +311,7 @@ Owner's call. Repo `zahidhossin39/SkyShot` (GitHub redirects `shutter` links, so
 - Done in the repo: `CODE_SIGNING_POLICY.md` (roles, privacy), README link, `release.ps1` appends the policy line to every release page.
 - Still to do after approval: workflow signs the inner exe and the NSIS installer through `signpath/github-action-submit-signing-request` (needs `SIGNPATH_API_TOKEN` secret and org id). Signing doesn't skip SmartScreen at first; reputation builds over downloads.
 - **Rejected 2026-12-05:** not enough public visibility (0 stars, no outside articles or discussions). Reapply once that changes.
+- **Microsoft Store MSIX packaging (added 2026-12-28):** Windows 11 Smart App Control hard-blocks unsigned web-downloaded `.exe` installers with no "Run anyway" button. Added MSIX Store packaging (`src-tauri/msix/AppxManifest.xml.template`, `scripts/build-msix.ps1`, `.github/workflows/release.yml`, `docs/microsoft-store.md`) plus runtime MSIX detection (`os::is_msix_packaged()` via `GetCurrentPackageFullName`): Store installs automatically disable the GitHub self-updater (Store Policy 10.2.7) and use WinRT `StartupTask` (`SkyShotStartup`) instead of `HKCU\...\Run`. Individual Microsoft Store developer accounts are free ($0); once `MS_STORE_IDENTITY_NAME`, `MS_STORE_PUBLISHER`, and `MS_STORE_PUBLISHER_DISPLAY_NAME` secrets are set, every release auto-builds `Sky.Shot_X.Y.Z_x64.msix`.
 
 ### Later: grow visibility (owner, 2026-12-06)
 
