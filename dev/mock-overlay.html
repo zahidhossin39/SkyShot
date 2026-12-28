@@ -64,6 +64,14 @@
       const html = await (await fetch("/overlay.html")).text();
       document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
       await import("/src/overlay.ts");
+      if (new URLSearchParams(location.search).has("demo")) {
+        await window.__ready;
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const ui = document.getElementById("ui");
+        ui.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 160, clientY: 90 }));
+        window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 880, clientY: 470 }));
+        window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, clientX: 880, clientY: 470 }));
+      }
     </script>
   </head>
   <body></body>

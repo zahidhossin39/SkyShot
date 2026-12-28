@@ -25,7 +25,7 @@ mod update;
 
 use serde::{Deserialize, Serialize};
 use state::AppState;
-use std::sync::{atomic::Ordering, Mutex};
+use std::sync::{atomic::Ordering, Arc, Mutex};
 use tauri::{
     ipc::{InvokeBody, Request},
     AppHandle, Emitter, Manager, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -59,6 +59,7 @@ pub fn gallery_changed(app: &AppHandle) {
 
 fn open_settings_at(app: &AppHandle, page: Option<&str>) {
     if let Some(w) = app.get_webview_window("settings") {
+        *app.state::<AppState>().pending_settings_page.lock().unwrap() = None;
         if let Some(page) = page {
             let _ = app.emit_to("settings", "settings:page", page);
         }
@@ -67,6 +68,7 @@ fn open_settings_at(app: &AppHandle, page: Option<&str>) {
         let _ = w.set_focus();
         return;
     }
+    *app.state::<AppState>().pending_settings_page.lock().unwrap() = page.map(str::to_string);
     let url = format!("settings.html{}", page.map(|p| format!("#{p}")).unwrap_or_default());
     let show_self = app.state::<AppState>().settings.lock().unwrap().rec_show_self;
     if let Ok(win) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
@@ -97,7 +99,7 @@ fn unpause_if_paused(paused: &std::sync::atomic::AtomicBool) -> bool {
 
 /// Add a finished capture to history in the background (it runs OCR), and to the shelf if pinning is on.
 /// Reuses `png` if already encoded when saving to disk so full-res PNG encoding runs only once.
-fn remember(app: &AppHandle, rgba: Vec<u8>, width: u32, height: u32, png: Option<Vec<u8>>) {
+fn remember(app: &AppHandle, rgba: Arc<Vec<u8>>, width: u32, height: u32, png: Option<Vec<u8>>) {
     let app = app.clone();
     std::thread::spawn(move || {
         let png = match png {
@@ -115,9 +117,7 @@ fn remember(app: &AppHandle, rgba: Vec<u8>, width: u32, height: u32, png: Option
         }
         if let Err(e) = history::add(&app, &rgba, width, height, &png) {
             crate::log!("[history] save failed: {e}");
-            return;
         }
-        gallery_changed(&app);
     });
 }
 
@@ -376,6 +376,7 @@ async fn finish(app: AppHandle, window: WebviewWindow, request: Request<'_>) -> 
     crate::log!("[finish] {action} {w}x{h}, {} ms after hotkey", capture::since_hotkey(&app));
     capture::close(&app);
     tauri::async_runtime::spawn_blocking(move || {
+        let rgba = Arc::new(rgba);
         let done = output::finish(&app, &action, &rgba, w, h);
         match done {
             Err(e) => {
@@ -464,16 +465,27 @@ fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32,
         match result {
             Ok(img) => {
                 let (iw, ih) = img.dimensions();
-                match output::copy_image(img.as_raw(), iw, ih) {
-                    Ok(()) => toast::done(
-                        &app,
-                        "Long screenshot copied",
-                        &format!("{iw} × {ih} px · in History"),
-                        toast::thumb(img.as_raw(), iw, ih),
-                    ),
-                    Err(e) => toast::error(&app, "Couldn't copy the screenshot", &e),
-                }
-                remember(&app, img.into_raw(), iw, ih, None);
+                let thumb = toast::thumb(img.as_raw(), iw, ih);
+                let copied = output::copy_image(img.as_raw(), iw, ih);
+                let raw = Arc::new(img.into_raw());
+                toast::set_last_image(Arc::clone(&raw), iw, ih, None);
+                let (title, body) = match copied {
+                    Ok(()) => ("Long screenshot copied".into(), format!("{iw} × {ih} px · in Gallery")),
+                    Err(e) => ("Long screenshot captured".into(), format!("Not copied ({e}) · in Gallery")),
+                };
+                toast::show(
+                    &app,
+                    toast::Toast {
+                        kind: "done",
+                        title,
+                        body,
+                        thumb,
+                        can_copy: true,
+                        can_save: true,
+                        ..Default::default()
+                    },
+                );
+                remember(&app, raw, iw, ih, None);
             }
             Err(e) => toast::error(&app, "Scrolling capture failed", &e),
         }
@@ -596,13 +608,45 @@ async fn open_gallery_window(app: AppHandle, window: WebviewWindow) -> Result<()
     Ok(())
 }
 
+/// Returns and clears the page requested when opening Settings (e.g. "gallery").
+#[tauri::command]
+fn take_settings_page(app: AppHandle, window: WebviewWindow) -> Result<Option<String>, String> {
+    require_window(&window, &[WindowRole::Settings])?;
+    Ok(app.state::<AppState>().pending_settings_page.lock().unwrap().take())
+}
+
 // ---------- toast commands ----------
+
+/// Copy the screenshot or video shown in the current done card to the clipboard.
+#[tauri::command]
+async fn toast_copy(window: WebviewWindow, is_video: bool) -> Result<(), String> {
+    require_window(&window, &[WindowRole::Toast])?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if is_video {
+            record::copy_last()
+        } else {
+            toast::copy_last_image()
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Save the screenshot shown in the current done card (e.g. a scrolling capture) to the
+/// user's configured Screenshots folder. Returns the saved file name.
+#[tauri::command]
+async fn toast_save(app: AppHandle, window: WebviewWindow) -> Result<String, String> {
+    require_window(&window, &[WindowRole::Toast])?;
+    tauri::async_runtime::spawn_blocking(move || toast::save_last_image(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
 
 /// The card finished hiding itself (after its fade-out).
 #[tauri::command]
-fn toast_hide(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+fn toast_hide(app: AppHandle, window: WebviewWindow, id: Option<u64>) -> Result<(), String> {
     require_window(&window, &[WindowRole::Toast])?;
-    toast::hide(&app);
+    toast::hide(&app, id);
     Ok(())
 }
 
@@ -658,13 +702,6 @@ fn record_stop(app: AppHandle, window: WebviewWindow) -> Result<(), String> {
     require_window(&window, &[WindowRole::Toast])?;
     record::stop(&app);
     Ok(())
-}
-
-/// The "Recording saved" card was clicked: show the video in its folder.
-#[tauri::command]
-fn record_reveal(window: WebviewWindow) -> Result<(), String> {
-    require_window(&window, &[WindowRole::Toast])?;
-    record::reveal_last()
 }
 
 /// Rename the just-saved recording from the "Recording saved" card.
@@ -1400,6 +1437,7 @@ pub fn run() {
                 session: Mutex::new(None),
                 hotkeys_paused: Default::default(),
                 tray_items: Mutex::new(None),
+                pending_settings_page: Mutex::new(None),
             });
             shelf::cleanup_on_start(handle);
             tray::create(handle)?;
@@ -1456,13 +1494,15 @@ pub fn run() {
             history_copy,
             history_reveal,
             open_gallery_window,
+            take_settings_page,
+            toast_copy,
+            toast_save,
             toast_hide,
             toast_set_focusable,
             scroll_stop,
             record_start,
             record_pause,
             record_stop,
-            record_reveal,
             record_rename,
             record_caps,
             record_mics,

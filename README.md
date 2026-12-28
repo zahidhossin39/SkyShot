@@ -3,7 +3,7 @@
 
   <h1>Sky Shot</h1>
 
-  <p><strong>Fast, private, cross-platform screenshot capture, redaction, and offline OCR.</strong><br /><sub>Formerly Shutter — built with Tauri 2, Rust, and TypeScript.</sub></p>
+  <p><strong>Fast, private, cross-platform screenshot capture, screen recording, redaction, and offline OCR.</strong><br /><sub>Formerly Shutter — built with Tauri 2, Rust, and TypeScript.</sub></p>
 
   <p>
     <a href="https://zaidhossain.com/skyshot/">
@@ -61,15 +61,16 @@ Sky Shot updates itself on Windows, macOS, and AppImage via **Settings → Check
 
 ## Features
 
-- **Capture & Window Snap** — Press the capture shortcut (`PrtSc` or `Ctrl+PrtSc` on Windows, `Option+S` on Mac) to freeze all monitors cleanly (multi-monitor & mixed-DPI aware). Hover any window to snap to it on Windows/macOS, or drag any region.
+- **Capture & Window Snap** — Press the capture shortcut (`PrtSc` or `Ctrl+PrtSc` on Windows, `Option+S` on Mac) or double-tap a single modifier key to freeze all monitors cleanly (multi-monitor & mixed-DPI aware). Hover any window to snap to it on Windows/macOS, or drag any region.
+- **Hardware-Accelerated Screen Recording** — Record a region, a single window, or the full screen (`Ctrl+Alt+R` on Windows/Linux, or `M` from the capture toolbar) using your GPU encoder at up to 60–144 fps. Includes raw microphone capture with device picker, live dB input meter, zero-latency **Voice Clarity** DSP (85 Hz high-pass filter, leveler, and soft limiter), PC audio capture (3 separate audio tracks for video editors), Pause/Resume (`Ctrl+Alt+P`), and inline video renaming right on the completion popup.
 - **Blur & Smart Redact** — Drag Blur (`B`), Pixelate (`P`), or Solid Black Box (`R`) over sensitive content; redactions are permanently burned into exported pixels. **Smart Redact** (`S`) uses on-device OCR to flag emails, phone numbers, card numbers, IP addresses, and API tokens for one-click review.
 - **Offline OCR & Live Text** — Press the text shortcut (`Ctrl+PrtSc` or `Ctrl+Shift+PrtSc` on Windows, `Option+T` on Mac) for instant text grab or `T` in capture to read text locally (Windows OCR, Apple Vision, or `ocrs` on Linux). Select words directly on the image via **Live Text**, trigger one-click URL/email/phone chips, or optionally use **AI re-read** with your own Claude or Gemini API key for handwriting and blurry text.
-- **Annotations & Pressure-Sensitive Pen** — Freehand ink (`D`) powered by `perfect-freehand` with tablet pressure sensitivity and hold-to-snap lines/boxes/ellipses, plus arrows (`A`), boxes (`O`), multiply-blend highlighter (`H`), editable text notes (`W`), numbered steps (`N`), 12 preset colours + custom picker, and thickness/opacity controls.
+- **Annotations & Smart Pen** — Smooth freehand ink (`D`) with tablet pressure sensitivity, hold-to-snap shapes, and smart curve/polyline **Auto-clean** (with `Ctrl+Z` snap-back), plus straight/curved/elbow/auto-bend arrows (`A`), boxes (`O`), multiply-blend highlighter (`H`), editable text notes (`W`), numbered steps (`N`), 12 preset colours + custom picker, and thickness/opacity controls.
+- **Scrolling Capture & Actionable Popups** — Press `L` to auto-scroll and stitch long web pages, chats, and documents into one tall image while ignoring sticky footers and composers. Finished capture popups show a preview with one-click **Copy**, **Save** (for scrolling captures), **Rename** (for videos), and **Open** to jump straight into the Gallery.
 - **Pinning Shelf** — Toggle **Pinning** (`F` or tray menu) to dock every finished shot onto a compact screen-edge shelf, ready to drag directly into any app.
-- **Scrolling Capture** — Press `L` to auto-scroll and stitch long web pages, chats, and documents into one tall image while ignoring sticky footers and composers. A progress card shows each frame; press `Esc` or Stop to finish early.
-- **Zoom Loupe & Colour Picker** — Toggle an 8× magnifier (`Z`) showing pixel coordinates and copyable hex colours (`C`).
-- **Searchable History** — Browse past captures and search them by the OCR text inside them, with starring and configurable retention.
-- **Material Design 3 UI** — Clean, minimal Light, Dark, and System themes with tray integration, global hotkey rebinding, autostart, and built-in updates.
+- **Zoom Loupe & Colour Picker** — Toggle an 8× magnifier (`Z`) and eyedropper (`I`) showing pixel coordinates and copyable hex colours (`C`).
+- **Searchable Gallery & Viewer** — Browse every screenshot and screen recording in one unified Gallery with OCR text search, type filters, starring, inline video renaming, and an interactive viewer with up to 800% zoom & pan.
+- **Material Design 3 UI** — Clean, minimal Light, Dark, and System themes with tray integration, global hotkey rebinding, autostart, and built-in signed updates.
 
 ---
 
@@ -78,22 +79,22 @@ Sky Shot updates itself on Windows, macOS, and AppImage via **Settings → Check
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src=".github/assets/preview-settings-light.png" alt="Sky Shot Settings — Light Mode" width="100%" /><br />
-      <sub><strong>Settings & Shortcuts</strong> — Light Mode (Material Design 3)</sub>
+      <img src=".github/assets/preview-settings-light.png" alt="Sky Shot Shortcuts & Settings — Light Mode" width="100%" /><br />
+      <sub><strong>Shortcuts & Double-Tap</strong> — Light Mode (Material Design 3)</sub>
     </td>
     <td align="center" width="50%">
-      <img src=".github/assets/preview-settings-dark.png" alt="Sky Shot Settings — Dark Mode" width="100%" /><br />
-      <sub><strong>General Settings</strong> — Dark Mode (Material Design 3)</sub>
+      <img src=".github/assets/preview-settings-dark.png" alt="Sky Shot Recording Settings — Dark Mode" width="100%" /><br />
+      <sub><strong>Screen Recording & Voice Clarity</strong> — Dark Mode (Material Design 3)</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src=".github/assets/preview-history-light.png" alt="Sky Shot Searchable History — Light Mode" width="100%" /><br />
-      <sub><strong>Searchable History</strong> — OCR Text Search & Starring</sub>
+      <img src=".github/assets/preview-history-light.png" alt="Sky Shot Gallery — Light Mode" width="100%" /><br />
+      <sub><strong>Unified Gallery</strong> — Screenshots, Videos & OCR Search</sub>
     </td>
     <td align="center" width="50%">
       <img src=".github/assets/preview-overlay-dark.png" alt="Sky Shot Capture Overlay — Dark Toolbar" width="100%" /><br />
-      <sub><strong>Capture Overlay</strong> — In-Place Edit & Redact Toolbar</sub>
+      <sub><strong>Capture Overlay</strong> — In-Place Edit, Redact & Record Toolbar</sub>
     </td>
   </tr>
 </table>
@@ -111,20 +112,22 @@ Sky Shot updates itself on Windows, macOS, and AppImage via **Settings → Check
 |---|---|
 | `PrtSc` (Windows, when Snipping Tool isn't using it; else `Ctrl+PrtSc`) · `Option+S` (Mac) · `Ctrl+PrtSc` (Linux) | Capture an area |
 | `Ctrl+PrtSc` (Windows; else `Ctrl+Shift+PrtSc`) · `Option+T` (Mac) · `Ctrl+Shift+PrtSc` (Linux) | Grab text only (instant OCR to clipboard) |
+| `Ctrl+Alt+R` (Windows / Linux) · `Ctrl+Alt+P` to pause/resume | Record the screen |
 | Double-tap `Right Ctrl`, `Right Alt`/`Option`, `Right Shift` or `Right Cmd` (Mac) — turn on in Settings → Shortcuts; not on Wayland | Capture an area, with one key |
 
 ### In the capture screen
 
 | Key | Action | Key | Action |
 |---|---|---|---|
-| `Z` | Zoom loupe and colour picker | `B` | Blur |
+| `I` / `Z` | Colour picker / Zoom loupe | `B` | Blur |
 | `V` | Select, move, edit marks | `P` | Pixelate |
-| `D` | Draw (freehand pen; hold to snap) | `R` | Black box |
-| `A` | Arrow | `S` | Smart redact |
+| `D` / `[` `]` | Draw pen & thickness | `R` | Black box |
+| `A` | Arrow (straight, curved, elbow) | `S` | Smart redact |
 | `O` | Box outline | `T` | Read the text (OCR & Live Text) |
 | `H` | Highlighter | `F` | Pinning on/off (send shots to shelf) |
 | `W` | Text note | `L` | Scrolling capture |
-| `N` | Numbered steps | `Enter` | Copy and save |
+| `N` | Numbered steps | `M` | Record selection as video |
+| `C` | Cycle colour / Copy hex | `Enter` / `Ctrl+S` | Save & copy / Save as… |
 
 </details>
 

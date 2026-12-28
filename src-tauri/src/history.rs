@@ -115,7 +115,17 @@ fn push(app: &AppHandle, entry: Entry) -> Result<(), String> {
     Ok(())
 }
 
-/// Save one capture. Runs OCR, so call it off the UI path.
+fn update_text_in(entries: &mut [Entry], id: &str, text: String) -> bool {
+    if let Some(e) = entries.iter_mut().find(|e| e.id == id) {
+        e.text = text;
+        true
+    } else {
+        false
+    }
+}
+
+/// Save one capture. Pushes the entry right away so Gallery shows it immediately if the user
+/// clicks Open, then fills in OCR text in place so search works once recognition finishes.
 pub fn add(app: &AppHandle, rgba: &[u8], width: u32, height: u32, png: &[u8]) -> Result<(), String> {
     let t = std::time::Instant::now();
     let now = chrono::Local::now();
@@ -125,8 +135,24 @@ pub fn add(app: &AppHandle, rgba: &[u8], width: u32, height: u32, png: &[u8]) ->
     let img = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(width, height, rgba).ok_or("bad image size")?;
     fs::write(d.join(format!("{id}.png")), png).map_err(|e| e.to_string())?;
     save_thumb(&img, d.join(format!("{id}.thumb.png")))?;
+    push(app, Entry { id: id.clone(), created: now.timestamp_millis(), width, height, text: String::new(), ..Default::default() })?;
+    crate::gallery_changed(app);
     let text = ocr::recognize(rgba, width, height).map(|o| o.text).unwrap_or_default();
-    push(app, Entry { id, created: now.timestamp_millis(), width, height, text, ..Default::default() })?;
+    if !text.is_empty() {
+        let updated = {
+            let _lock = INDEX.lock().unwrap();
+            if let Ok(mut entries) = load(app)
+                && update_text_in(&mut entries, &id, text)
+            {
+                store(app, &entries).is_ok()
+            } else {
+                false
+            }
+        };
+        if updated {
+            crate::gallery_changed(app);
+        }
+    }
     crate::log!("[history] saved {width}x{height} in {} ms", t.elapsed().as_millis());
     Ok(())
 }
@@ -399,5 +425,14 @@ mod tests {
         assert_eq!(fs::read(&b).unwrap(), b"b");
         assert_eq!(rename_video_file(&renamed, "My Demo").unwrap(), renamed, "same name is a no-op");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn post_ocr_text_update_skips_deleted_entry() {
+        let mut entries = vec![entry("keep", 0, false)];
+        assert!(update_text_in(&mut entries, "keep", "invoice 123".into()));
+        assert_eq!(entries[0].text, "invoice 123");
+        assert!(!update_text_in(&mut entries, "already-deleted", "ghost".into()));
+        assert_eq!(entries.len(), 1, "deleted entry must never be resurrected");
     }
 }

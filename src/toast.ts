@@ -14,12 +14,18 @@ type Toast = {
   thumb: string | null;
   /** Recording bar: paused (the button says Resume). */
   paused: boolean;
-  /** Done card for a video: click shows it in its folder instead of opening History. */
-  reveal: boolean;
+  /** Done card: show a Copy button (copies the screenshot or video file). */
+  canCopy: boolean;
+  /** Done card: show a Save button (saves the screenshot to the Screenshots folder). */
+  canSave: boolean;
+  /** Done card for a video: enables the Rename button and copies as a video file. */
+  isVideo: boolean;
   /** Done card for a video: current filename without `.mp4`, enabling the Rename button. */
   videoName?: string;
   /** Done card for a video: open the name box right away (stays up until saved or dismissed). */
   askName?: boolean;
+  /** Monotonic id stamped by Rust; sent back on toast_hide so stale hides are ignored. */
+  id?: number;
   /** Timer tick: update a card that's showing, never bring one back. */
   refresh: boolean;
 };
@@ -29,8 +35,11 @@ const card = $("card");
 const title = $("title");
 const body = $("body");
 const thumb = $<HTMLImageElement>("thumb");
+const actions = $("actions");
 const stop = $<HTMLButtonElement>("stop");
 const open = $<HTMLButtonElement>("open");
+const copyBtn = $<HTMLButtonElement>("copy");
+const saveBtn = $<HTMLButtonElement>("save");
 const pause = $<HTMLButtonElement>("pause");
 const renameBtn = $<HTMLButtonElement>("rename");
 const renameSave = $<HTMLButtonElement>("rename-save");
@@ -39,14 +48,18 @@ const renameInput = $<HTMLInputElement>("rename-input");
 const renameErr = $("rename-err");
 
 /** How long each kind stays up, ms. */
-const STAY_MS: Record<Toast["kind"], number> = { progress: 0, recording: 3500, done: 5000, info: 4500, error: 8000 };
+const STAY_MS: Record<Toast["kind"], number> = { progress: 0, recording: 3500, done: 6000, info: 4500, error: 8000 };
 
 let timer = 0;
+let copyResetTimer = 0;
 let hovered = false;
 let renaming = false;
 let toastGen = 0;
+let currentToastId: number | null = null;
 let kind: Toast["kind"] = "info";
-let reveal = false;
+let canCopy = false;
+let canSave = false;
+let isVideo = false;
 let videoName = "";
 
 function syncTheme() {
@@ -67,17 +80,24 @@ function schedule() {
   if (ms && !hovered && !renaming) timer = window.setTimeout(leave, ms);
 }
 
+function syncActionBar() {
+  const showActions = !renaming && (!pause.hidden || !stop.hidden || !copyBtn.hidden || !saveBtn.hidden || !renameBtn.hidden || !open.hidden);
+  actions.hidden = !showActions;
+}
+
 function exitRename() {
   if (!renaming) return;
   renaming = false;
   card.classList.remove("renaming");
   renameForm.hidden = true;
-  renameSave.hidden = true;
   renameErr.hidden = true;
   renameErr.textContent = "";
   body.hidden = false;
+  copyBtn.hidden = !(kind === "done" && canCopy);
+  saveBtn.hidden = !(kind === "done" && canSave);
   open.hidden = kind !== "done";
-  renameBtn.hidden = !(kind === "done" && reveal && videoName);
+  renameBtn.hidden = !(kind === "done" && isVideo && videoName);
+  syncActionBar();
   void invoke("toast_set_focusable", { focusable: false }).catch(() => {});
   schedule();
 }
@@ -88,10 +108,8 @@ function startRename() {
   clearTimeout(timer);
   card.classList.add("renaming");
   body.hidden = true;
-  open.hidden = true;
-  renameBtn.hidden = true;
+  actions.hidden = true;
   renameForm.hidden = false;
-  renameSave.hidden = false;
   renameErr.hidden = true;
   renameInput.value = videoName;
   void invoke("toast_set_focusable", { focusable: true })
@@ -136,14 +154,16 @@ async function submitRename() {
 /** Fade out, then hide the window. A timer, not animationend: that event never comes when the
  *  page isn't painting, and the window would stay up, invisible but catching clicks. */
 function leave() {
+  const hideId = currentToastId;
   toastGen++;
+  clearTimeout(copyResetTimer);
   exitRename();
   clearTimeout(timer);
   card.classList.add("leaving");
   timer = window.setTimeout(() => {
     card.hidden = true;
     card.classList.remove("leaving");
-    void invoke("toast_hide");
+    void invoke("toast_hide", hideId ? { id: hideId } : {});
   }, LEAVE_MS);
 }
 const LEAVE_MS = 200;
@@ -154,13 +174,23 @@ function show(t: Toast) {
   if (t.refresh && (fresh || kind !== t.kind)) return;
   if (!t.refresh) {
     toastGen++;
+    clearTimeout(copyResetTimer);
     exitRename();
+    currentToastId = t.id ?? null;
   }
   card.classList.remove("leaving");
   const wasStopping = kind === t.kind && stop.disabled;
   kind = t.kind;
-  reveal = t.reveal;
-  if (!t.refresh) videoName = t.videoName ?? "";
+  canCopy = !!t.canCopy;
+  canSave = !!t.canSave;
+  isVideo = !!t.isVideo;
+  if (!t.refresh) {
+    videoName = t.videoName ?? "";
+    copyBtn.disabled = false;
+    copyBtn.textContent = "Copy";
+    saveBtn.disabled = false;
+    saveBtn.textContent = "Save";
+  }
   card.dataset.kind = t.kind;
   card.toggleAttribute("data-paused", t.kind === "recording" && t.paused);
   title.textContent = t.title;
@@ -176,9 +206,12 @@ function show(t: Toast) {
   }
   pause.hidden = t.kind !== "recording";
   pause.textContent = t.paused ? "Resume" : "Pause";
+  copyBtn.hidden = !(t.kind === "done" && canCopy) || renaming;
+  saveBtn.hidden = !(t.kind === "done" && canSave) || renaming;
   open.hidden = t.kind !== "done" || renaming;
-  open.textContent = t.reveal ? "Show" : "Open";
-  renameBtn.hidden = !(t.kind === "done" && t.reveal && videoName) || renaming;
+  open.textContent = "Open";
+  renameBtn.hidden = !(t.kind === "done" && isVideo && videoName) || renaming;
+  syncActionBar();
   if (fresh) {
     card.hidden = false;
     // Restart the entrance animation for a card that was gone.
@@ -215,13 +248,50 @@ pause.addEventListener("click", (e) => {
   e.stopPropagation();
   void invoke("record_pause");
 });
+copyBtn.addEventListener("click", async (e) => {
+  e.stopPropagation();
+  const gen = toastGen;
+  clearTimeout(copyResetTimer);
+  copyBtn.disabled = true;
+  try {
+    await invoke("toast_copy", { isVideo });
+    if (gen !== toastGen) return;
+    copyBtn.textContent = "Copied";
+    copyResetTimer = window.setTimeout(() => {
+      if (gen === toastGen) {
+        copyBtn.textContent = "Copy";
+        copyBtn.disabled = false;
+      }
+    }, 1600);
+  } catch (err) {
+    if (gen !== toastGen) return;
+    body.textContent = String(err);
+    body.title = body.textContent;
+    copyBtn.disabled = false;
+  }
+});
+saveBtn.addEventListener("click", async (e) => {
+  e.stopPropagation();
+  const gen = toastGen;
+  saveBtn.disabled = true;
+  saveBtn.textContent = "Saving…";
+  try {
+    const fileName = await invoke<string>("toast_save");
+    if (gen !== toastGen) return;
+    saveBtn.textContent = "Saved";
+    body.textContent = `Saved as ${fileName} · in Gallery`;
+    body.title = body.textContent;
+  } catch (err) {
+    if (gen !== toastGen) return;
+    saveBtn.textContent = "Save";
+    saveBtn.disabled = false;
+    body.textContent = String(err);
+    body.title = body.textContent;
+  }
+});
 renameBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   startRename();
-});
-renameSave.addEventListener("click", (e) => {
-  e.stopPropagation();
-  void submitRename();
 });
 renameForm.addEventListener("click", (e) => e.stopPropagation());
 renameForm.addEventListener("submit", (e) => {
@@ -235,17 +305,16 @@ renameInput.addEventListener("keydown", (e) => {
     exitRename();
   }
 });
-const openHistory = () => {
-  // A video's card shows the file in its folder; a screenshot's opens History.
-  void invoke(reveal ? "record_reveal" : "open_gallery_window");
+const openGallery = () => {
+  void invoke("open_gallery_window");
   leave();
 };
 open.addEventListener("click", (e) => {
   e.stopPropagation();
-  openHistory();
+  openGallery();
 });
 card.addEventListener("click", () => {
-  if (kind === "done" && !renaming) openHistory();
+  if (kind === "done" && !renaming) openGallery();
 });
 
 void listen<Toast>("toast", (e) => show(e.payload));

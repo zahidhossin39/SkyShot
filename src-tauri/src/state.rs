@@ -33,4 +33,6 @@ pub struct AppState {
     /// True while the settings window is recording a new hotkey.
     pub hotkeys_paused: AtomicBool,
     pub tray_items: Mutex<Option<(MenuItem<Wry>, MenuItem<Wry>)>>,
+    /// Page requested when opening Settings (e.g. "gallery"), read once on startup as a fallback to location.hash.
+    pub pending_settings_page: Mutex<Option<String>>,
 }

@@ -780,8 +780,13 @@ function showPage(name: string) {
 }
 navButtons.forEach((b) => b.addEventListener("click", () => showPage(b.dataset.page!)));
 // Opens on Shortcuts, like a fresh start (owner's call: no "where you left off"), unless the
-// tray or a card asked for a page (settings.html#gallery, or "settings:page" when already open).
+// tray or a card asked for a page (settings.html#gallery, take_settings_page, or "settings:page").
 showPage(location.hash.slice(1) || "shortcuts");
+void invoke<string | null>("take_settings_page")
+  .then((p) => {
+    if (p) showPage(p);
+  })
+  .catch(() => {});
 void listen<string>("settings:page", (e) => showPage(e.payload));
 
 void refresh().catch((err) => showBanner(String(err)));

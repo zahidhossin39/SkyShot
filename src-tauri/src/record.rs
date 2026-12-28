@@ -505,7 +505,7 @@ mod imp {
                     let copied = crate::output::copy_files(&[&path]).is_ok();
                     *LAST.lock().unwrap() = Some(path.clone());
                     let video_name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-                    let body = format!("{} · {mb:.0} MB{} · click to show it", clock(length), if copied { " · copied" } else { "" });
+                    let body = format!("{} · {mb:.0} MB{} · in Gallery", clock(length), if copied { " · copied" } else { "" });
                     let end = end_frame(&app, monitor, area);
                     let card = end.as_ref().and_then(|i| toast::thumb(i.as_raw(), i.width(), i.height()));
                     // Record in Gallery index BEFORE showing the auto-opened rename prompt,
@@ -514,6 +514,7 @@ mod imp {
                         Ok(()) => crate::gallery_changed(&app),
                         Err(e) => crate::log!("[history] recording not added: {e}"),
                     }
+                    toast::clear_last_image();
                     toast::show(
                         &app,
                         toast::Toast {
@@ -521,7 +522,8 @@ mod imp {
                             title: "Recording saved".into(),
                             body,
                             thumb: card,
-                            reveal: true,
+                            can_copy: true,
+                            is_video: true,
                             video_name,
                             ask_name: true,
                             ..Default::default()
@@ -554,10 +556,13 @@ mod imp {
         Some(image::imageops::crop_imm(&img, x, y, w.min(img.width().saturating_sub(x)), h.min(img.height().saturating_sub(y))).to_image())
     }
 
-    /// The done card was clicked: show the video in its folder.
-    pub fn reveal_last() -> Result<(), String> {
+    /// Copy the most recently saved video file to the clipboard from the done card.
+    pub fn copy_last() -> Result<(), String> {
         let path = LAST.lock().unwrap().clone().ok_or("No recording yet")?;
-        crate::os::reveal(&path)
+        if !path.exists() {
+            return Err("Video file is missing.".into());
+        }
+        crate::output::copy_files(&[&path])
     }
 
     /// Rename the most recently saved video from the done card, keeping Gallery and clipboard in sync.
@@ -600,14 +605,20 @@ mod imp {
                 Ok(path) => {
                     crate::log!("[record] recovered {}", path.display());
                     let video_name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+                    match crate::history::add_video(app, &path, 0.0, (0, 0), None) {
+                        Ok(()) => crate::gallery_changed(app),
+                        Err(e) => crate::log!("[history] recovered recording not added: {e}"),
+                    }
                     *LAST.lock().unwrap() = Some(path);
+                    toast::clear_last_image();
                     toast::show(
                         app,
                         toast::Toast {
                             kind: "done",
                             title: "Recording recovered".into(),
-                            body: "It was cut off when Sky Shot or the PC stopped; saved up to its last seconds. Click to show it.".into(),
-                            reveal: true,
+                            body: "Saved up to its last seconds · in Gallery".into(),
+                            can_copy: true,
+                            is_video: true,
                             video_name,
                             ..Default::default()
                         },
@@ -656,7 +667,7 @@ mod other {
     pub fn create_frame(_: &AppHandle) {}
     pub fn stop(_: &AppHandle) {}
     pub fn finish_now() {}
-    pub fn reveal_last() -> Result<(), String> {
+    pub fn copy_last() -> Result<(), String> {
         Err(NOT_YET.into())
     }
     pub fn rename_last(_: &AppHandle, _: &str) -> Result<String, String> {

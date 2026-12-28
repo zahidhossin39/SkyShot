@@ -1,7 +1,7 @@
 //! Where a finished capture goes: clipboard, disk, or both.
 
 use crate::{settings, state::AppState};
-use std::{borrow::Cow, path::PathBuf};
+use std::{borrow::Cow, path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
@@ -93,6 +93,24 @@ fn default_path(app: &AppHandle) -> PathBuf {
     path
 }
 
+/// Save PNG to the user's configured Screenshots folder with a unique timestamped name.
+/// Reuses `existing_png` if already encoded. Returns `(path, png_bytes)`.
+pub fn save_default_png(
+    app: &AppHandle,
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    existing_png: Option<&[u8]>,
+) -> Result<(PathBuf, Vec<u8>), String> {
+    let path = default_path(app);
+    let png = match existing_png {
+        Some(bytes) => bytes.to_vec(),
+        None => encode_png(rgba, width, height)?,
+    };
+    save_png_bytes(&path, &png)?;
+    Ok((path, png))
+}
+
 /// Every app message goes to Sky Shot's own card (see toast.rs), not the OS notification.
 pub fn notify(app: &AppHandle, title: &str, body: &str) {
     crate::toast::info(app, title, body);
@@ -103,7 +121,7 @@ pub fn notify(app: &AppHandle, title: &str, body: &str) {
 pub fn finish(
     app: &AppHandle,
     action: &str,
-    rgba: &[u8],
+    rgba: &Arc<Vec<u8>>,
     width: u32,
     height: u32,
 ) -> Result<Finished, String> {
@@ -128,14 +146,30 @@ pub fn finish(
     // The file first: a clipboard another app is holding must not cost the screenshot.
     // (Save as copies only once a file was picked, so a cancelled dialog changes nothing.)
     let Some(p) = &path else {
-        copy_image(rgba, width, height).map_err(|e| format!("{e}. The screenshot is in History."))?;
+        copy_image(rgba, width, height).map_err(|e| format!("{e}. The screenshot is in Gallery."))?;
         return Ok(Finished { path: None, png: None });
     };
     let png = encode_png(rgba, width, height)?;
     save_png_bytes(p, &png)?;
-    match copy_image(rgba, width, height) {
-        Ok(()) => notify(app, "Saved and copied", &p.display().to_string()),
-        Err(e) => notify(app, "Saved, but not copied", &format!("{} ({e})", p.display())),
-    }
+    crate::toast::set_last_image(Arc::clone(rgba), width, height, Some(png.clone()));
+    let name = p
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string());
+    let (title, body) = match copy_image(rgba, width, height) {
+        Ok(()) => ("Saved and copied".to_string(), format!("{name} · in Gallery")),
+        Err(e) => ("Saved, but not copied".to_string(), format!("{name} ({e})")),
+    };
+    crate::toast::show(
+        app,
+        crate::toast::Toast {
+            kind: "done",
+            title,
+            body,
+            thumb: crate::toast::thumb(rgba, width, height),
+            can_copy: true,
+            ..Default::default()
+        },
+    );
     Ok(Finished { path: Some(p.display().to_string()), png: Some(png) })
 }

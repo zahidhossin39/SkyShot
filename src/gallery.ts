@@ -510,10 +510,29 @@ function render() {
   if (viewingId !== null) view(currentViewing());
 }
 
+let pendingReload = false;
+const isRenamingInGallery = () => !!grid.querySelector(".video-name-form") || !!$("viewer-info").querySelector("form");
+
 async function load() {
+  pendingReload = false;
   const list = await invoke<{ entries: Entry[] }>("history_list");
   entries = list.entries;
   render();
+}
+
+function reloadIfIdle() {
+  if (page.hidden) return;
+  if (isRenamingInGallery()) {
+    pendingReload = true;
+    return;
+  }
+  void load();
+}
+
+function flushPendingReload() {
+  if (pendingReload && !page.hidden && !isRenamingInGallery()) {
+    void load();
+  }
 }
 
 q.addEventListener("input", render);
@@ -550,7 +569,8 @@ window.addEventListener("keydown", (e) => {
     render();
   }
 });
-listen("history:changed", () => !page.hidden && void load());
+listen("history:changed", reloadIfIdle);
+document.addEventListener("focusout", () => window.setTimeout(flushPendingReload, 0));
 
 /** The page was shown: fresh list (shots taken while Settings sat on another page). */
 export function showGallery() {

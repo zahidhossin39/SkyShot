@@ -1,20 +1,27 @@
 <!doctype html>
 <!-- Browser mock of the notification card: fakes Tauri and loads the real toast.html markup +
-     src/toast.ts at the window's real size (384x112). Open http://localhost:1430/dev/mock-toast.html.
-     window.__emit("toast", { kind, title, body, stoppable, thumb, paused, reveal }) shows a card
-     (kind "recording" = the recording bar); window.__calls logs invoke() commands (toast_hide,
-     scroll_stop, record_stop, record_pause, record_reveal, open_history_window). -->
+     src/toast.ts at the window's real size (424x136). Open http://localhost:1430/dev/mock-toast.html.
+     window.__emit("toast", { kind, title, body, stoppable, thumb, paused, canCopy, canSave, isVideo, videoName, askName })
+     shows a card (kind "recording" = the recording bar); window.__calls logs invoke() commands
+     (toast_hide, toast_copy, toast_save, scroll_stop, record_stop, record_pause, record_rename, open_gallery_window). -->
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <title>Toast mock</title>
     <style>
-      html { background: repeating-conic-gradient(#ccd 0 25%, #eef 0 50%) 0 0 / 16px 16px; }
-      #frame { position: fixed; left: 40px; top: 40px; width: 424px; height: 112px; outline: 1px dashed #889; }
+      html { background: repeating-conic-gradient(#ccd 0 25%, #eef 0 50%) 0 0 / 16px 16px; font: 13px/1.4 system-ui, sans-serif; }
+      #frame { position: fixed; left: 40px; top: 40px; width: 424px; height: 136px; outline: 1px dashed #889; }
+      #controls { position: fixed; left: 40px; top: 196px; display: flex; flex-wrap: wrap; gap: 8px; max-width: 520px; }
+      #controls button { padding: 6px 12px; border-radius: 6px; border: 1px solid #99a; background: #fff; cursor: pointer; font: inherit; }
+      #log { position: fixed; left: 40px; top: 280px; width: 520px; padding: 8px 10px; background: #fff; border: 1px solid #bbc; border-radius: 6px; font: 12px/1.4 monospace; white-space: pre-wrap; max-height: 180px; overflow: auto; }
     </style>
     <script>
       window.__calls = [];
       const listeners = {};
+      const renderLog = () => {
+        const el = document.getElementById("log");
+        if (el) el.textContent = window.__calls.filter(([c]) => !c.startsWith("plugin:")).map((x) => JSON.stringify(x)).join("\n") || "(no calls yet)";
+      };
       window.__emit = (event, payload) => (listeners[event] || []).forEach((id) => window[`_${id}`]({ event, payload, id: 0 }));
       window.__TAURI_INTERNALS__ = {
         transformCallback: (cb) => {
@@ -25,15 +32,16 @@
         metadata: { currentWindow: { label: "toast" }, currentWebview: { windowLabel: "toast", label: "toast" } },
         invoke: async (cmd, args) => {
           window.__calls.push([cmd, args]);
+          renderLog();
           if (cmd === "plugin:event|listen") return void (listeners[args.event] ||= []).push(args.handler);
           if (cmd === "record_rename") return args.name.trim().replace(/\.mp4$/i, "");
+          if (cmd === "toast_save") return "Screenshot 2026-12-29 001522.png";
           return null;
         },
       };
     </script>
     <script type="module">
       const html = await (await fetch("/toast.html")).text();
-      const doc = new DOMParser().parseFromString(html, "text/html");
       const frame = document.createElement("iframe");
       // The card is positioned against its window; an iframe of the window's size reproduces that.
       frame.id = "frame";
@@ -49,6 +57,27 @@
       await new Promise((r) => frame.addEventListener("load", r, { once: true }));
       window.__ready = new Promise((r) => setTimeout(r, 300));
       window.__card = () => w.document.getElementById("card");
+
+      const presets = {
+        "Scrolling capture": { kind: "done", title: "Long screenshot copied", body: "1920 × 1008 px · in Gallery", stoppable: false, thumb: "/src-tauri/icons/128x128@2x.png", paused: false, canCopy: true, canSave: true, isVideo: false, refresh: false },
+        "Saved screenshot": { kind: "done", title: "Saved and copied", body: "Screenshot 2026-12-29.png · in Gallery", stoppable: false, thumb: "/src-tauri/icons/128x128@2x.png", paused: false, canCopy: true, canSave: false, isVideo: false, refresh: false },
+        "Video saved": { kind: "done", title: "Recording saved", body: "0:18 · 5 MB · copied · in Gallery", stoppable: false, thumb: "/src-tauri/icons/128x128@2x.png", paused: false, canCopy: true, canSave: false, isVideo: true, videoName: "Sky Shot 2026-12-29 00-15-22", askName: true, refresh: false },
+        "Info": { kind: "info", title: "Copied 42 characters", body: "Hello world from Sky Shot", stoppable: false, thumb: null, paused: false, canCopy: false, canSave: false, isVideo: false, refresh: false },
+        "Recording bar": { kind: "recording", title: "Recording · 0:12", body: "Ctrl+Alt+R stops · Ctrl+Alt+P pauses", stoppable: true, thumb: null, paused: false, canCopy: false, canSave: false, isVideo: false, refresh: false },
+      };
+      const controls = document.createElement("div");
+      controls.id = "controls";
+      for (const [label, payload] of Object.entries(presets)) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        b.onclick = () => window.__emit("toast", payload);
+        controls.append(b);
+      }
+      const log = document.createElement("pre");
+      log.id = "log";
+      log.textContent = "(no calls yet)";
+      document.body.append(controls, log);
     </script>
   </head>
   <body></body>

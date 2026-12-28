@@ -5,6 +5,10 @@
 //! screenshot or a scrolling-capture stitch, even when it sits over the area being captured.
 
 use serde::Serialize;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const LABEL: &str = "toast";
@@ -12,10 +16,64 @@ pub const LABEL: &str = "toast";
 /// macOS: sharingType none). Linux has no such flag, so the live card would be stitched in.
 pub const HIDDEN_FROM_CAPTURE: bool = cfg!(any(windows, target_os = "macos"));
 /// Card size in logical px, plus room for its shadow (the page draws the card inset by 12 px).
+/// Tall enough for a second row of action buttons (Copy / Save / Open) without squeezing text.
 const WIN_W: f64 = 424.0;
-const WIN_H: f64 = 112.0;
+const WIN_H: f64 = 136.0;
 /// Gap from the work area's edge (above the taskbar), logical px.
 const MARGIN: f64 = 12.0;
+
+struct LastImage {
+    rgba: Arc<Vec<u8>>,
+    width: u32,
+    height: u32,
+    png: Option<Vec<u8>>,
+}
+
+/// The most recent screenshot shown in a done card, kept only while the card is up so the
+/// Copy and Save buttons work instantaneously, then freed when the card hides.
+static LAST_IMAGE: Mutex<Option<LastImage>> = Mutex::new(None);
+/// Monotonic id stamped on every non-refresh toast so a late `toast_hide` from a fading
+/// previous card can never hide or wipe a newer card.
+static TOAST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn set_last_image(rgba: Arc<Vec<u8>>, width: u32, height: u32, png: Option<Vec<u8>>) {
+    *LAST_IMAGE.lock().unwrap() = Some(LastImage { rgba, width, height, png });
+}
+
+pub fn clear_last_image() {
+    *LAST_IMAGE.lock().unwrap() = None;
+}
+
+fn should_hide(id: Option<u64>) -> bool {
+    id.is_none_or(|n| n == TOAST_SEQ.load(Ordering::SeqCst))
+}
+
+pub fn copy_last_image() -> Result<(), String> {
+    let img = {
+        let guard = LAST_IMAGE.lock().unwrap();
+        let i = guard.as_ref().ok_or("Screenshot is no longer available — open it in Gallery.")?;
+        (Arc::clone(&i.rgba), i.width, i.height)
+    };
+    crate::output::copy_image(&img.0, img.1, img.2)
+}
+
+pub fn save_last_image(app: &AppHandle) -> Result<String, String> {
+    let (rgba, width, height, png) = {
+        let guard = LAST_IMAGE.lock().unwrap();
+        let img = guard.as_ref().ok_or("Screenshot is no longer available — open it in Gallery.")?;
+        (Arc::clone(&img.rgba), img.width, img.height, img.png.clone())
+    };
+    let (path, encoded) = crate::output::save_default_png(app, &rgba, width, height, png.as_deref())?;
+    if let Some(img) = LAST_IMAGE.lock().unwrap().as_mut()
+        && img.png.is_none()
+    {
+        img.png = Some(encoded);
+    }
+    Ok(path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string()))
+}
 
 #[derive(Clone, Serialize, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -32,13 +90,19 @@ pub struct Toast {
     pub thumb: Option<String>,
     /// Recording bar: whether it's paused (the button then says Resume).
     pub paused: bool,
-    /// Done card for a video: clicking it shows the file in its folder (not History).
-    pub reveal: bool,
+    /// Done card: show a Copy button (re-copies the screenshot or video file).
+    pub can_copy: bool,
+    /// Done card: show a Save button (saves the screenshot to the Screenshots folder).
+    pub can_save: bool,
+    /// Done card for a video: enables the Rename button and tells Copy to copy the MP4 file.
+    pub is_video: bool,
     /// Done card for a video: its current filename without `.mp4`, enabling the Rename button.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video_name: Option<String>,
     /// Done card for a video: open the name box immediately (no auto-hide until confirmed/closed).
     pub ask_name: bool,
+    /// Monotonic id stamped by `show()`, echoed back by `toast_hide` to ignore stale hides.
+    pub id: u64,
     /// Only refreshes a card already on screen (the recording timer); never brings one back.
     pub refresh: bool,
 }
@@ -94,7 +158,8 @@ fn place(app: &AppHandle, win: &WebviewWindow) {
     let _ = win.set_position(PhysicalPosition::new(x, y));
 }
 
-pub fn show(app: &AppHandle, toast: Toast) {
+pub fn show(app: &AppHandle, mut toast: Toast) {
+    toast.id = TOAST_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let Some(win) = window(app) else {
         // No window (it failed to build): fall back to the OS notification.
         use tauri_plugin_notification::NotificationExt;
@@ -112,11 +177,16 @@ pub fn show(app: &AppHandle, toast: Toast) {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn update(app: &AppHandle, toast: Toast) {
     if let Some(win) = window(app).filter(|w| w.is_visible().unwrap_or(false)) {
-        let _ = win.emit_to(LABEL, "toast", Toast { refresh: true, ..toast });
+        let id = TOAST_SEQ.load(Ordering::SeqCst);
+        let _ = win.emit_to(LABEL, "toast", Toast { id, refresh: true, ..toast });
     }
 }
 
-pub fn hide(app: &AppHandle) {
+pub fn hide(app: &AppHandle, id: Option<u64>) {
+    if !should_hide(id) {
+        return;
+    }
+    clear_last_image();
     if let Some(win) = window(app) {
         let _ = win.set_focusable(false);
         let _ = win.hide();
@@ -143,10 +213,6 @@ pub fn error(app: &AppHandle, title: &str, body: &str) {
 
 pub fn progress(app: &AppHandle, title: &str, body: &str, stoppable: bool) {
     show(app, Toast { kind: "progress", title: title.into(), body: body.into(), stoppable, ..Default::default() });
-}
-
-pub fn done(app: &AppHandle, title: &str, body: &str, thumb: Option<String>) {
-    show(app, Toast { kind: "done", title: title.into(), body: body.into(), thumb, ..Default::default() });
 }
 
 /// A small preview for the card: the top of the image, 2x the card's 56 px slot so it stays sharp.
@@ -179,5 +245,16 @@ mod tests {
         assert_eq!((img.width(), img.height()), (112, 140), "capped height, not squashed");
         assert_eq!(img.get_pixel(50, 2)[0], 0, "starts at the top of the shot");
         assert!(img.get_pixel(50, 139)[0] > 200);
+    }
+
+    #[test]
+    fn stale_hide_does_not_clear_newer_toast() {
+        let old_id = TOAST_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        let new_id = TOAST_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        set_last_image(Arc::new(vec![1, 2, 3, 4]), 1, 1, None);
+        assert!(!should_hide(Some(old_id)), "late hide from previous toast must be ignored");
+        assert!(LAST_IMAGE.lock().unwrap().is_some());
+        assert!(should_hide(Some(new_id)), "matching hide id is accepted");
+        clear_last_image();
     }
 }

@@ -16,10 +16,13 @@ body {
 
 #card {
   position: absolute;
-  inset: 12px;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  min-height: 88px;
   box-sizing: border-box;
   display: grid;
-  grid-template-columns: 56px 1fr auto;
+  grid-template-columns: 56px 1fr;
   align-items: center;
   gap: 14px;
   padding: 12px 12px 12px 14px;
@@ -160,6 +163,12 @@ body {
 #text {
   min-width: 0;
 }
+#head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 #app {
   font-size: 11px;
   line-height: 14px;
@@ -190,51 +199,66 @@ body {
 #actions {
   display: flex;
   align-items: center;
-  gap: 4px;
-  align-self: start;
+  gap: 6px;
+  margin-top: 8px;
 }
-#actions button {
+#actions button,
+#rename-save,
+#close {
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   border: 0;
   cursor: pointer;
   border-radius: var(--md-sys-shape-corner-full);
 }
+#actions button:disabled,
+#rename-save:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
 #stop,
 #open,
 #pause,
+#copy,
+#save,
 #rename-save {
-  align-self: center;
-  height: 32px;
-  padding: 0 14px;
-  margin-top: 12px;
+  height: 28px;
+  padding: 0 12px;
   background: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
 }
-#stop:hover,
-#open:hover,
-#pause:hover,
-#rename-save:hover {
+#stop:hover:not(:disabled),
+#open:hover:not(:disabled),
+#pause:hover:not(:disabled),
+#copy:hover:not(:disabled),
+#save:hover:not(:disabled),
+#rename-save:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 10%, var(--md-sys-color-secondary-container));
+}
+#open {
+  margin-left: auto;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+#open:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--md-sys-color-on-primary) 12%, var(--md-sys-color-primary));
 }
 #rename {
   display: grid;
   place-items: center;
-  align-self: center;
-  width: 32px;
-  height: 32px;
+  width: 28px;
+  height: 28px;
   padding: 0;
-  margin-top: 12px;
   background: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
 }
-#rename:hover {
+#rename:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-sys-color-on-secondary-container) 10%, var(--md-sys-color-secondary-container));
 }
 #rename svg {
-  width: 15px;
-  height: 15px;
+  width: 14px;
+  height: 14px;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -242,17 +266,24 @@ body {
   stroke-linejoin: round;
 }
 #rename-save {
+  flex-shrink: 0;
   background: var(--md-sys-color-primary);
   color: var(--md-sys-color-on-primary);
 }
-#rename-save:hover {
+#rename-save:hover:not(:disabled) {
   background: color-mix(in srgb, var(--md-sys-color-on-primary) 12%, var(--md-sys-color-primary));
 }
 #rename-form {
-  margin-top: 2px;
+  margin-top: 6px;
+}
+#rename-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 #rename-input {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   box-sizing: border-box;
   height: 28px;
   padding: 0 8px;
@@ -282,15 +313,16 @@ body {
   background: var(--rec);
   color: #fff;
 }
-#card[data-kind="recording"] #stop:hover {
+#card[data-kind="recording"] #stop:hover:not(:disabled) {
   background: color-mix(in srgb, #000 12%, var(--rec));
 }
 #close {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
+  margin: -4px -4px -4px 0;
   padding: 0;
-  line-height: 24px;
-  font-size: 18px !important;
+  line-height: 22px;
+  font-size: 17px !important;
   font-weight: 400 !important;
   background: transparent;
   color: var(--md-sys-color-on-surface-variant);
